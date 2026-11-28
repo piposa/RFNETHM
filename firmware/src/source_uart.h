@@ -8,8 +8,8 @@
 
 #include "source.h"
 
-// Initialisiert die UART-Source.  Konfiguriert UART1 (TX=GPIO17,
-// RX=GPIO18 @ 115200 8N1), pulst RST (GPIO16 active-LOW), wartet
+// Initialisiert die UART-Source.  Konfiguriert UART1 (S3: TX=17/RX=18,
+// P4 mit Zwischenadapter: TX=37/RX=6 @ 115200 8N1), pulst RST (RPI-RF: active-HIGH), wartet
 // Boot-Banner ab, schaltet ggf. BL → App via SYSTEM_START_APP, und
 // pumpt danach Modul-RX-Bytes via source.rx_sink in die Bridge.
 //
@@ -51,20 +51,14 @@ void source_uart_get_stats(source_uart_stats_t *out);
 esp_err_t source_uart_reset_for_flash(bool hold_in_bl,
                                       char *tag_out, size_t tag_cap);
 
-// HW-Layer-Primitive: Pulse RST mit gespeicherter Polarität, Banner
-// abwarten, Tag merken.  Setzt **kein** flash_lock — ist bewusst so weil
-// piVCCU's hb_rf_eth_send_reset (cmd=4) genau ein RST-Pulse-Primitive
-// ist und nicht impliziert dass der Caller flashen will.  Application-
-// Layer-Flash-Lock geht über source_uart_reset_for_flash + HTTP-API.
-//
-// Wirkung auf interne State:
-//   - S.ready bleibt true (UART-TX-Pfad bleibt offen)
-//   - S.boot_done = false (Modul ist nach Pulse im BL)
-//   - S.app_tag wird auf BL-Tag gesetzt (z.B. "Co_CPU_BL")
-//   - S.flash_lock unverändert (separat via reset_for_flash)
-//
-// Verwendet von sink_hbrfeth.c im T_RESET (cmd=4)-Handler.
-esp_err_t source_uart_pulse_rst_only(char *tag_out, size_t tag_cap);
+// HB-RF-ETH T_RESET (cmd=4) wird von OpenCCU bei jeder Verbindung und in der
+// Hardware-Erkennung gesendet.  Läuft asynchron, damit Keepalives weiter
+// beantwortet werden; Resets während eines laufenden werden zusammengefasst.
+//   - Modul bekannt und ready: nur RST-Puls auf dem bekannten Pin, wie beim
+//     Original-HB-RF-ETH.  Source bleibt ready, der Host startet die App.
+//   - sonst: voller Boot-Probe (BL→App) wie beim ESP-Start.
+//   - Flash-Lock aktiv: ignoriert, Modul bleibt im Bootloader.
+esp_err_t source_uart_recover_after_hbrfeth_reset(void);
 
 // Returns true wenn aktuell im Flash-Mode (Modul im BL gehalten).
 bool source_uart_is_flash_locked(void);

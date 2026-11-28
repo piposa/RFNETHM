@@ -1,48 +1,53 @@
-# RFNETHM — HmIP-Funk übers Netzwerk
+# RFNETHM — HomeMatic-Funk über Ethernet mit ESP32-P4
 
 <p align="center">
-  <img src="logos/Lab-Setup.jpeg" alt="DIY WiFi Gateway: HmIP-RFUSB-Stick am ESP32-S3-Devkit" width="420">
+  <img src="logos/Lab-Setup.jpeg" alt="RFNETHM Lab-Aufbau der ursprünglichen ESP32-S3-Plattform" width="420">
 </p>
 
-**Ein Adapter, der einen unmodifizierten HmIP-RFUSB-Stick (oder ein
-RPI-RF-MOD / HM-MOD-RPI-PCB am Pin-Header) ins Netzwerk hängt** — statt
-ihn an einen lokalen USB-Port zu zwingen.  Damit wird der Funk-Stick
-zu einem netzwerkweit erreichbaren BidCoS-/HmIP-Frontend für FHEM,
-Homegear, piVCCU oder RaspberryMatic — ohne dass eine echte CCU oder
-ein Pi am Funk-Standort stehen muss.
+Dieser Fork ergänzt RFNETHM um ein Firmware-Ziel für das **Waveshare
+ESP32-P4-Module-DEV-KIT**. Dieses verbindet ein **RPI-RF-MOD** über den
+40-Pin-Header mit dem lokalen Netzwerk über den eingebauten Ethernet-Port
+(RJ45/IP101). So wird das Funkmodul für OpenCCU/RaspberryMatic, piVCCU,
+FHEM oder Homegear über LAN erreichbar, ohne einen Raspberry Pi am
+Funkstandort zu benötigen.
 
-Status: **Firmware v0.15.0** (2026-05-25), Devkit-Bringup abgeschlossen,
-alle vier Kreuze der Ground-Truth-Matrix (HB-RF-ETH × {HM-MOD,
-RPI-RF-MOD} und RFNETHM × {HM-MOD, RPI-RF-MOD}) live ge-flasht. Multi-Client-
-Stress-Test (4 HMU + 3 raw-UART + UDP + HTTP-Poll @5 Hz parallel) über
-mehrere Minuten ohne HTTP-Aussetzer, ohne Reconnect-Storm, Uptime
-ungebrochen. v0.15.0 bringt OTA-Update-Badge (WebUI zeigt automatisch
-wenn auf [`install.busware.de/rfnethm/`](https://install.busware.de/rfnethm/)
-eine neuere Firmware verfügbar ist) und einen vergrößerten LWIP-Socket-Pool
-gegen Reconnect-Storms. Eigenes PCB ist in Planung.
+> [!IMPORTANT]
+> **RPI-RF-MOD direkt auf das ESP32-P4-Board stecken – ohne Zwischenadapter.**
+> Dafür nur **zwei Pins am RPI-RF-MOD umbiegen** und eine kurze Drahtbrücke
+> anlöten: Modul-Pin **10 (UART-TX)** vom Kontakt zu P4-Pin 10 wegführen und
+> mit **P4-Pin 15 (GPIO6 / UART-RX)** verbinden; Modul-Pin **15** so umbiegen,
+> dass er P4-Pin 15 nicht berührt. Die übrigen Header-Pins können direkt
+> aufgesteckt werden. Eine kleine, schnell erledigte Anpassung – Pinzählung
+> und Skizze findest Du in der
+> [P4-Anschlussdokumentation](docs/esp32p4_port.md).
 
-Flashen geht am bequemsten über den **Browser-Webflasher** unter
-[`https://install.busware.de/rfnethm/`](https://install.busware.de/rfnethm/) —
-ESP32-S3 anstecken, *Connect*, fertig.  Updates kommen danach OTA übers
-WebUI; das Gerät meldet selbst wenn eine neue Version online ist.
+Der 40-Pin-Header des P4-Boards hat eine Raspberry-Pi-ähnliche mechanische
+Anordnung, **die GPIO-Belegung ist aber nicht 1:1 kompatibel**. Die zwei
+genannten Pins müssen vor dem Aufstecken angepasst werden. Board und Modul
+beim Biegen und Löten vollständig von der Stromversorgung trennen.
+
+Das ursprüngliche **ESP32-S3-Ziel** bleibt im Repository enthalten. Es nutzt
+andere Hardware und unterstützt unter anderem den HmIP-RFUSB-Stick. Die
+Anleitungen und vorgebackenen Images dafür sind ausdrücklich als S3-Ziel
+gekennzeichnet. Der P4-Port wird separat mit ESP-IDF gebaut und geflasht.
 
 ---
 
 ## Datenfluss
 
 ```
-   HmIP-RFUSB           RFNETHM                dein Server
-   (eq-3 Original)      (ESP32 + WLAN/Eth)     (FHEM, Homegear,
-                                                piVCCU, RaspberryMatic)
-       USB ───────────► USB-Host
+   RPI-RF-MOD           RFNETHM                dein Server
+   (40-Pin-Header)      (ESP32-P4 + RJ45)      (OpenCCU, RaspberryMatic,
+       UART ──────────► P4-UART                  FHEM, Homegear)
                         │
-                        └─── WLAN/Ethernet ───►  hb_rf_eth.ko
+                        └─── Ethernet ────────►  hb_rf_eth.ko
                                                  /dev/raw-uart
                                                  oder TCP-Socket
 ```
 
-Alternativ statt USB-Stick: **RPI-RF-MOD** oder **HM-MOD-RPI-PCB**
-direkt auf den 40-Pin-Header — selber Adapter, gleicher Server-Pfad.
+Der ESP32-P4-Port in diesem Fork ist für das **RPI-RF-MOD** dokumentiert.
+Der ursprüngliche ESP32-S3-Port kann zusätzlich einen HmIP-RFUSB-Stick über
+USB verwenden; das ist ein separates Hardware-Ziel.
 
 ---
 
@@ -68,7 +73,7 @@ direkt auf den 40-Pin-Header — selber Adapter, gleicher Server-Pfad.
 | **UDP 3008** | HB-RF-ETH wire-format | `hb_rf_eth.ko` → `/dev/raw-uart` für piVCCU / RaspberryMatic |
 | **TCP 2330** | HMUARTLGW | FHEM `CUL_HM`, Homegear, jeder Stack der eine HM-MOD-RPI-PCB-Bridge erwartet |
 | **TCP 2329** | Raw-Bytestream | bmcond, eigene Tools, Reverse-Engineering |
-| **HTTP 80** | WebUI + REST | Status, OTA-Update, WLAN-Setup, Live-Log |
+| **HTTP 80** | WebUI + REST | Status, OTA-Update, Live-Log; WLAN-Setup auf dem S3-Ziel |
 | **mDNS** | `_raw-uart._udp:3008` | Auto-Discovery (`rfnethm-XXXX.local` + Alias `rfnethm.local`) |
 
 Eingehende Funk-Frames werden gleichzeitig an alle verbundenen Clients
@@ -78,57 +83,74 @@ Mehrfach-Schreiber abgesichert (erster Sender bekommt den Stick für
 
 ---
 
-## Was Du brauchst
+## Was Du brauchst (ESP32-P4-Ziel dieses Forks)
 
-- **Funk-Hardware** (eine Variante):
-  - HmIP-RFUSB-Stick (eq-3 Original, USB `1B1F:C020`), oder
-  - RPI-RF-MOD am 40-Pin-Header — **braucht 5 V auf Header-Pin 2/4**
-    (eigener on-board-LDO, kein 3V3-Pfad), oder
-  - HM-MOD-RPI-PCB am 40-Pin-Header — 3,3 V auf Pin 1 reicht
-- **ESP32-S3-Devkit** mit nativem USB-OTG-PHY (z.B. YD-ESP32-S3 V1.4)
-  und Pin-Header für den HM-Modul-Slot.  Ein eigenes PCB (ESP32-S3-WROOM-1-N16R2
-  + W5500 + vertikaler USB-C-OTG-Stecker + HM-Slot) ist in Vorbereitung.
-- **5 V / 200 mA** Versorgung über die zweite USB-C-Buchse am Devkit.
-  Wer RPI-RF-MOD nutzt, muss zusätzlich 5 V auf den HM-Header (Pin 2/4)
-  durchziehen — siehe [`docs/breadboard_wiring.md`](docs/breadboard_wiring.md).
-- **WLAN** — Ethernet (W5500) ist in der Firmware noch **nicht
-  implementiert** (*Ethernet is not supported by the firmware yet*);
-  es kommt mit dem eigenen PCB-Spin.
+- **Waveshare ESP32-P4-Module-DEV-KIT** mit RJ45-Buchse und IP101-Ethernet.
+  Die P4-Firmware bezieht die IP-Adresse per DHCP über Ethernet; eine
+  WLAN-Konfiguration ist für dieses Ziel nicht erforderlich.
+- **RPI-RF-MOD** auf dem 40-Pin-Header. Kein Zwischenadapter nötig: Modul-Pin
+  10 und 15 werden wie oben beschrieben umgebogen; eine Drahtbrücke führt
+  Modul-Pin 10 (TX) zu P4-Pin 15 (GPIO6 / RX). Alle anderen Pins bleiben
+  direkt aufgesteckt. Die [P4-Anschlussdokumentation](docs/esp32p4_port.md)
+  zeigt Pinzählung und Verdrahtung.
+- **5-V-Versorgung** für das DEV-KIT über die Hohlbuchse gemäß
+  Waveshare-Anleitung. Das RPI-RF-MOD benötigt zusätzlich 5 V auf Header-Pin
+  2 oder 4. Für den normalen
+  Betrieb Ethernet und die Hohlbuchsenversorgung verwenden; USB nach dem
+  Flashen abziehen und nicht als parallele Stromversorgung verwenden.
+- **LAN-Kabel** zum Router oder Switch mit DHCP.
+- Zum Bauen und Flashen unter Windows: **ESP-IDF 5.5.5** und das mitgelieferte
+  Skript `firmware/build_p4.ps1`. Die genaue Folge steht unter
+  [P4 bauen und flashen](#p4-bauen-und-flashen).
+
+Das ursprüngliche **ESP32-S3-Devkit-Ziel** mit HmIP-RFUSB-Stick ist weiterhin
+vorhanden, aber nicht das oben beschriebene P4-Setup. Seine Hardware- und
+Flash-Anleitungen stehen weiter unten im Abschnitt
+[ESP32-S3-Ziel (Bestandsplattform)](#esp32-s3-ziel-bestandsplattform).
 
 ---
 
-## Inbetriebnahme (Kurz)
+## P4 bauen und flashen
 
-1. **Flashen.** Drei Wege, von "einfach" nach "Source-Build":
+Die P4-Firmware wird unter Windows mit ESP-IDF **5.5.5** gebaut. Installiere
+ESP-IDF einschließlich der zugehörigen Tools und öffne das
+ESP-IDF-PowerShell-Terminal. Im Repository ausführen:
 
-   - **Webflasher (empfohlen)** — Browser auf
-     [`https://install.busware.de/rfnethm/`](https://install.busware.de/rfnethm/)
-     öffnen, ESP32-S3 per USB anstecken, **Connect** klicken. Funktioniert
-     auf Chrome / Edge / Opera (Web-Serial-API).  Kein lokaler Build,
-     keine PlatformIO-Installation nötig.
-   - **CLI mit fertigem Image** — siehe
-     [Vorgebackene Binaries](#vorgebackene-binaries-flash-via-esptool) unten.
-   - **Source-Build via PlatformIO**:
-     ```sh
-     pio run -e rfnethm -t upload
-     ```
-2. **WLAN provisionieren.** Zwei Wege:
-   - **Improv-Serial**: Browser → improv-wifi.com → ESP über die
-     Console-USB-Buchse verbinden → Credentials eingeben.
-   - **Captive-AP-Fallback**: erscheint nach 30 s als WLAN
-     `RFNetHM XXXX`, Handy verbindet sich, jede HTTP-Anfrage landet
-     im Setup-Formular.
-3. **Im WebUI** (`http://rfnethm.local` oder `http://rfnethm-XXXX.local`) Status checken; alle
-   Funk-Frames stehen sofort am Netzwerk-Port bereit.
-4. **Server-Seite** konfigurieren:
+```powershell
+cd firmware
+.\build_p4.ps1 build
+.\build_p4.ps1 flash -Port COM7
+.\build_p4.ps1 monitor -Port COM7
+```
+
+`COM7` durch den Port des Boards ersetzen. Für den normalen Betrieb die
+5-V-Versorgung über die Hohlbuchse wie in der Waveshare-Anleitung verwenden;
+das RPI-RF-MOD benötigt 5 V auf Header-Pin 2 oder 4. Das Board per RJ45 an
+ein Netzwerk mit DHCP anschließen. Die vom Router vergebene IP-Adresse
+öffnet das WebUI. Die genaue Header-Belegung und die einfache
+Zwei-Pin-Anpassung stehen in [docs/esp32p4_port.md](docs/esp32p4_port.md).
+
+Danach die Server-Seite konfigurieren:
    - piVCCU / RaspberryMatic: `hb_rf_eth.ko` mit der IP des RFNETHM laden
      (Schritt-Screenshot weiter unten unter
-     [RaspberryMatic / OpenCCU einbinden](#raspberrymatic--openccu-einbinden)).
+     [RaspberryMatic / OpenCCU einbinden](#raspberrymatic--openccu-einbinden-p4-ziel)).
    - FHEM: `define hmusb HMUARTLGW rfnethm-XXXX.local:2330`.
 
 ---
 
-## Vorgebackene Binaries (Flash via esptool)
+## ESP32-S3-Ziel (Bestandsplattform)
+
+Die folgenden Hinweise gelten ausschließlich für das ursprüngliche
+ESP32-S3-Devkit-Ziel. Dieses Ziel verwendet den HmIP-RFUSB-Stick über USB
+und WLAN; sein Webflasher und seine Firmware-Images sind nicht für das
+Waveshare ESP32-P4-DEV-KIT bestimmt.
+
+Das S3-Ziel lässt sich über den **Browser-Webflasher** unter
+[`https://install.busware.de/rfnethm/`](https://install.busware.de/rfnethm/)
+flashen und danach per OTA aktualisieren. WLAN wird auf dem S3-Ziel über
+Improv-Serial oder den Captive-AP-Fallback eingerichtet.
+
+### Vorgebackene S3-Binaries (Flash via esptool)
 
 Für CLI-Nutzer, die keinen Web-Serial-fähigen Browser haben oder den
 Flash skripten wollen, liegen unter [`webflasher/`](webflasher/) im
@@ -171,13 +193,17 @@ ist der Port-Pfad entsprechend `/dev/cu.usbmodem*` bzw. `COMx`.
 
 ## WebUI
 
-Die eingebaute Web-Oberfläche ist unter `http://rfnethm.local/`
-erreichbar (kurzer Alias, gedacht für den Normalfall mit einem Stick im
-Netz) bzw. unter dem eindeutigen `http://rfnethm-XXXX.local/` (XXXX =
-letzte 4 Hex-Stellen der MAC, stabiler Pfad).  Sie zeigt
+Die eingebaute Web-Oberfläche ist im P4-Aufbau nach dem Ethernet-Start unter
+`http://rfnethm.local/` erreichbar (kurzer Alias) bzw. unter dem eindeutigen
+`http://rfnethm-XXXX.local/` (XXXX = letzte 4 Hex-Stellen der MAC, stabiler
+Pfad). Alternativ die vom DHCP-Server vergebene IP-Adresse verwenden. Sie zeigt
 Sources, Sinks und System-Status als Kachel-Dashboard — inklusive
 Reset-Reason, Heap- und Stack-HWM-Indikator für den Dauerlauf-Betrieb,
-TX-Master-Soft-Lock pro Sink, Live-Log, OTA-Update und WLAN-Provisioning.
+TX-Master-Soft-Lock pro Sink, Live-Log und OTA-Update. Die HB-RF-ETH-Kachel
+zeigt zusätzlich den Zustand der RPI-RF-MOD-LED (rot/grün/blau) und wer ihn
+gesetzt hat; ein Klick auf einen der drei Punkte schaltet die Farbe für 5 s
+zum Test um (`POST /api/led`), danach übernimmt wieder die CCU. WLAN-
+Provisioning gehört zum ESP32-S3-Ziel.
 
 > Falls mehrere RFNETHM-Sticks am gleichen LAN hängen: `rfnethm.local`
 > wird von beiden gleichzeitig beworben — welcher tatsächlich antwortet,
@@ -196,15 +222,16 @@ Theme der OS-Präferenz (`prefers-color-scheme`).
 
 ---
 
-## RaspberryMatic / OpenCCU einbinden
+## RaspberryMatic / OpenCCU einbinden (P4-Ziel)
 
 In RaspberryMatic bzw. OpenCCU unter **System-Optionen → Erweiterte
 Einstellungen** trägst Du die IP-Adresse (oder den mDNS-Namen
 `rfnethm-XXXX.local`) des RFNETHM in das Feld
 **„IP-Adresse (HB-RF-ETH)"** ein und bestätigst mit *Änderungen
-speichern*.  Danach lädt RaspberryMatic den `hb_rf_eth.ko`-Pfad neu
-und der angeschlossene HmIP-RFUSB-Stick (oder das RPI-RF-MOD am
-Pin-Header) erscheint als lokales `/dev/raw-uart`.
+speichern*. Danach lädt RaspberryMatic den `hb_rf_eth.ko`-Pfad neu und das
+am ESP32-P4 angeschlossene RPI-RF-MOD erscheint als lokales `/dev/raw-uart`.
+Für das alte S3-Ziel gelten die entsprechenden USB- und Funkmodul-Hinweise
+aus dessen Bestandsplattform-Dokumentation.
 
 <p align="center">
   <img src="logos/CCU-Config.png" alt="OpenCCU / RaspberryMatic — IP-Adresse (HB-RF-ETH) eintragen" width="640">
@@ -216,22 +243,54 @@ Pin-Header) erscheint als lokales `/dev/raw-uart`.
 
 **Verifiziert (live gegen reale Hardware):**
 
-- USB-Host-Init des HmIP-RFUSB-Stick, Mode-Switch BL → App
+- ESP32-P4-Ziel auf dem Waveshare DEV-KIT: Ethernet-Link über RJ45,
+  DHCP-Adresse und WebUI erreichbar; OpenCCU erkennt das angeschlossene
+  RPI-RF-MOD über HB-RF-ETH
+- USB-Host-Init und Mode-Switch BL → App des HmIP-RFUSB-Sticks
+  (ESP32-S3-Ziel)
 - Beide HM-Modul-Familien am Pin-Header (HM-MOD-RPI-PCB / Co_CPU
   und RPI-RF-MOD / DualCoPro), Auto-Erkennung beim Boot
+  (ESP32-S3-Ziel)
 - HMUARTLGW-Codec byte-genau gegen Live-Captures
 - `hb_rf_eth.ko`-Pfad bis zur Aktor-Toggle-Schaltung in RaspberryMatic
 - FHEM `CUL_HM` / HMUARTLGW-Bridge bis Phase D (TX, RX, AES-Key-Storage)
 - Coprocessor-Firmware-Flash von beiden Modul-Familien über bmcond
   via UDP-Transport (RPI-RF-MOD 4.4.22 ⇆ 4.2.14, HM-MOD 2.8.6 ⇆ 2.2.1)
-- Multi-Client-Fanout, TX-Master-Lock, mDNS, Captive-AP-Fallback, OTA
+- Multi-Client-Fanout, TX-Master-Lock, mDNS und OTA (beide Ziele);
+  Captive-AP-Fallback (S3-Ziel)
+- HB-RF-ETH-Reconnect des `hb_rf_eth.ko` (neuer Source-Port, gleiche
+  Endpoint-ID) übernimmt seit v0.16.0 die laufende Session inklusive
+  StartConn-Zustand — vorher blieb der RX-Pfad Richtung CCU nach jedem
+  Kernel-Reconnect still, bis die CCU neu gestartet wurde
+- RGB-LED des RPI-RF-MOD (Header 36/38/40) seit v0.17.0: gelb bei
+  Verbindung, grün sobald Frames fließen, rot nach Keepalive-Timeout, und
+  die CCU steuert sie über HB-RF-ETH Typ 3 (`/sys/class/leds/rpi_rf_mod:*`)
+  wie beim Original-HB-RF-ETH; Test per `POST /api/led`. Einschränkung:
+  OpenCCU bis 3.89.11 auf Home Assistant OS schickt nur „aus“, weil dem
+  HAOS-Kernel die LED-Trigger `timer` und `default-on` fehlen, die
+  `hss_led` 2.3 braucht. Die LED bleibt dort auch bei Alarm- und
+  Servicemeldungen dunkel, bis ein OpenCCU-Release mit dem neuen `hss_led`
+  erscheint (Details in
+  [docs/esp32p4_port.md](docs/esp32p4_port.md#rgb-led-des-rpi-rf-mod)).
+  Seit v0.19.0 setzt RFNETHM den letzten CCU-Zustand selbst wieder, wenn
+  `hb_rf_eth.ko` die Session nach einem Keepalive-Timeout oder einem
+  Software-Neustart von RFNETHM (Reboot, OTA-Update) wieder aufnimmt;
+  nach einem Kaltstart nicht. Nach einem Stromausfall meldet OpenCCU
+  „WatchDog: hb-rf-eth-connection“ — erwartet, wie beim Original-HB-RF-ETH
+  (siehe
+  [docs/esp32p4_port.md](docs/esp32p4_port.md#stromausfall-und-watchdog-alarm-in-openccu))
+- Modul-Reset der CCU (HB-RF-ETH Typ 4) seit v0.18.0 wie beim
+  Original-HB-RF-ETH als reiner Reset-Puls; die Verbindung zum Modul
+  bleibt offen und OpenCCU bringt das Modul selbst in die App. Vorher
+  lief ein eigener Bootloader→App-Ablauf, während dessen RFNETHM rund
+  3,5 s lang Befehle der CCU verwarf
 
 **Nicht fertig:**
 
 - AES-Authentifizierung in der Legacy-Bridge (Phase E — mehrtägig,
   kein Blocker für AES-aware Devices).
-- Eigenes PCB (Schaltplan und Pin-Mapping stehen; siehe
-  `docs/decisions.md`).
+- Eigenes PCB (Schaltplan und Pin-Mapping stehen, liegen aber nicht im
+  Repo).
 
 ---
 
@@ -266,11 +325,13 @@ Pin-Header) erscheint als lokales `/dev/raw-uart`.
 
 ## Mehr lesen
 
-- [`docs/intro.md`](docs/intro.md) — ausführliche Einführung
+- [`docs/esp32p4_port.md`](docs/esp32p4_port.md) — P4-Board, RJ45,
+  Header-Belegung und direkte Zwei-Pin-Anpassung
+- [`docs/intro.md`](docs/intro.md) — ursprüngliches ESP32-S3-Ziel
 - [`docs/breadboard_wiring.md`](docs/breadboard_wiring.md) — Verkabelung
-  am Devkit
-- [`docs/ethernet_addition.md`](docs/ethernet_addition.md) — Ethernet-
-  Anbindung für den PCB-Spin (geplant, Firmware-Treiber noch nicht implementiert)
+  des S3-Devkits
+- [`docs/ethernet_addition.md`](docs/ethernet_addition.md) — ursprüngliche
+  S3/W5500-Erweiterungsplanung (nicht erforderlich für das P4-Board)
 - [`docs/diagrams/`](docs/diagrams/) — Architektur- und
   Message-Flow-Diagramme
 

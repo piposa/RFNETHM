@@ -9,6 +9,7 @@
 #include "hmu_frame.h"
 #include "net.h"
 #include "source_uart.h"
+#include "hm_led.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -42,6 +43,7 @@ typedef struct {
     uint8_t   endpoint_id; // V2 reconnect tracking
     uint8_t   tx_counter;  // our outgoing counter
     int64_t   last_rx_us;
+    bool      inherited;   // slot took over an evicted same-IP session
 } hb_client_t;
 
 static struct {
@@ -80,8 +82,25 @@ static hb_client_t *find_or_create(uint32_t ip, uint16_t port)
     // sofort alle SLOTS, neue CONNECTs werden abgelehnt, der Kernel
     // hängt im "Timeout occured while connecting"-Loop.  Beobachtet
     // 2026-05-07 nach OTA-Reboot.
+    //
+    // Session-Vererbung: Der Kernel macht den Reconnect aus seinem
+    // Receiver-Thread heraus, ohne /dev/raw-uart zu schliessen.  Er
+    // schickt danach KEIN neues StartConn (cmd=5) -- das kommt nur beim
+    // ersten open().  Wer hier den Slot mit started=false neu anlegt,
+    // verwirft ab dann jedes Modul-Frame still (tx_dropped_not_started),
+    // waehrend TX Richtung Modul weiter funktioniert: CCU sieht
+    // "Duty cycle response timeout", alle Geraete "Geraetekommunikation
+    // gestoert".  Beobachtet 2026-10-17 bis 2026-10-20 auf OpenCCU.
+    // A.R.s HB-RF-ETH-Firmware behaelt _connectionStarted beim
+    // Reconnect ebenfalls bei (rawuartudplistener.cpp, case 0 / V2).
+    bool    inherited       = false;
+    bool    inherit_started = false;
+    uint8_t inherit_ep      = 1;
     for (int i = 0; i < SINK_HBRFETH_MAX_CLIENTS; i++) {
         if (S.clients[i].connected && S.clients[i].ip == ip) {
+            inherited       = true;
+            inherit_started = S.clients[i].started;
+            inherit_ep      = S.clients[i].endpoint_id;
             client_disconnect(&S.clients[i]);
         }
     }
@@ -91,7 +110,9 @@ static hb_client_t *find_or_create(uint32_t ip, uint16_t port)
             memset(&S.clients[i], 0, sizeof(S.clients[i]));
             S.clients[i].ip            = ip;
             S.clients[i].port          = port;
-            S.clients[i].endpoint_id   = 1;
+            S.clients[i].endpoint_id   = inherit_ep;
+            S.clients[i].started       = inherit_started;
+            S.clients[i].inherited     = inherited;
             S.clients[i].last_rx_us    = esp_timer_get_time();
             return &S.clients[i];
         }
@@ -105,6 +126,38 @@ static void client_disconnect(hb_client_t *c)
     memset(c, 0, sizeof(*c));
     S.stats.active_clients--;
     S.stats.total_disconnects++;
+}
+
+// Lokale Anzeige auf der RPI-RF-MOD-LED.  Referenz (A.R.s HB-RF-ETH-
+// Firmware, rawuartudplistener.cpp): gelb bei CONNECT, aus bei DISCONNECT,
+// rot bei Keepalive-Timeout, danach exakt das, was der Host per Typ 3
+// schickt.  Wir verfeinern das um den StartConn-Zustand:
+//   kein Client            → aus; nach Keepalive-Timeout rot
+//   Client ohne StartConn  → gelb (rot+grün): Link steht, Frames ruhen
+//   Client mit StartConn   → grün: Frames fliessen
+// Sobald die CCU selbst einen Zustand gesetzt hat (src == HOST), lassen
+// wir ihn in Ruhe.  Nur "alle Clients weg" greift weiterhin, wie in der
+// Referenz.  hb_rf_eth.ko schickt den Zustand beim Reconnect NICHT erneut
+// (gpio_value geht nur bei Änderung raus) — deshalb setzt der V2-Resume
+// unten den zuletzt bekannten CCU-Zustand selbst wieder
+// (hm_led_resume_host(), auch über unseren eigenen Neustart hinweg).
+// Caller hält S.mtx.
+static void led_local_update_locked(bool after_timeout)
+{
+    int n_conn = 0, n_started = 0;
+    for (int i = 0; i < SINK_HBRFETH_MAX_CLIENTS; i++) {
+        if (!S.clients[i].connected) continue;
+        n_conn++;
+        if (S.clients[i].started) n_started++;
+    }
+    if (n_conn == 0) {
+        hm_led_set(after_timeout, false, false, HM_LED_SRC_LOCAL);
+        return;
+    }
+    hm_led_state_t ls;
+    hm_led_get_state(&ls);
+    if (ls.src == HM_LED_SRC_HOST || ls.hold) return;   // Test-Hold hat Vorrang
+    hm_led_set(n_started == 0, true, false, HM_LED_SRC_LOCAL);
 }
 
 // Build [type, cnt, payload, crc-be] and sendto().  Reiner I/O-Helper —
@@ -190,16 +243,18 @@ static void handle_packet(const uint8_t *data, size_t len, uint32_t ip, uint16_t
     c->last_rx_us = esp_timer_get_time();
 
     switch (type) {
-    case T_CONNECT:
-        if (!c->connected) {
+    case T_CONNECT: {
+        bool fresh_record = !c->connected;   // Slot kam eben aus find_or_create
+        if (fresh_record) {
             c->connected = true;
             S.stats.active_clients++;
             S.stats.total_connects++;
         }
-        c->started = false;
         if (plen == 1 && payload[0] == 1) {
             // V1: reply [status=1, mirror_cnt]
+            c->started = false;
             c->endpoint_id += 2;
+            hm_led_forget_host();   // neue Session, alter CCU-Zustand gilt nicht
             uint8_t resp[2] = { 1, cnt };
             send_typed_locked(ip, port, T_CONNECT, resp, 2, NULL);
             ESP_LOGI(TAG, "V1 CONNECT from %d.%d.%d.%d:%u (ep_id=%u)",
@@ -227,8 +282,26 @@ static void handle_packet(const uint8_t *data, size_t len, uint32_t ip, uint16_t
             if (client_ep == 0) {
                 c->endpoint_id += 2;
                 c->started = false;
+                // Erste Verbindung dieses Kernel-Treibers (z.B. neu
+                // geladen): dessen LED-Sicht beginnt bei "aus", ein
+                // gemerkter CCU-Zustand gehört zur alten Session.
+                hm_led_forget_host();
             } else {
                 c->endpoint_id = client_ep;   // adopt + resume
+                // started NICHT anfassen: Reconnect = laufende Session,
+                // der Kernel schickt kein neues StartConn.  Hat dieser
+                // ESP keine Vorgaenger-Session (frisch gebootet, z.B.
+                // nach OTA/Stromausfall), ist /dev/raw-uart kernelseitig
+                // trotzdem offen -> als gestartet annehmen, sonst bleibt
+                // der RX-Pfad bis zum naechsten CCU-Neustart tot.
+                if (fresh_record && !c->inherited) {
+                    c->started = true;
+                    ESP_LOGW(TAG, "V2 resume into fresh session - assuming StartConn");
+                }
+                // Kernel-Sicht der Modul-LED ist unverändert, er schickt
+                // sie aber nicht neu: letzten CCU-Zustand wieder setzen,
+                // bevor led_local_update_locked() eine lokale Farbe wählt.
+                hm_led_resume_host();
             }
             uint8_t resp[3] = { 2, cnt, c->endpoint_id };
             send_typed_locked(ip, port, T_CONNECT, resp, 3, NULL);
@@ -238,17 +311,30 @@ static void handle_packet(const uint8_t *data, size_t len, uint32_t ip, uint16_t
                      port, c->endpoint_id,
                      client_ep == 0 ? "" : " resume");
         }
+        led_local_update_locked(false);
         break;
+    }
     case T_DISCONNECT:
         ESP_LOGI(TAG, "DISCONNECT from client");
         client_disconnect(c);
+        led_local_update_locked(false);
         break;
     case T_KEEPALIVE:
         // last_rx_us already updated above
         break;
     case T_LED:
-        // LED-Cmd: heute noop — kein adressierbares LED-Element
-        // im Bridge-Mode.  CULFW32 macht's auch nicht.
+        // Typ 3: ein Byte, Bit0 rot, Bit1 grün, Bit2 blau.  Kommt vom
+        // hb_rf_eth.ko, sobald die CCU /sys/class/leds/rpi_rf_mod:*
+        // beschreibt (rpi_rf_mod_led.ko → hb-rf-eth-gpio-Chip → cmd 3).
+        // Ab jetzt hat der Host das Sagen über die Modul-LED, siehe
+        // led_local_update_locked().  Referenz prüft die Länge genauso.
+        if (plen != 1) {
+            ESP_LOGW(TAG, "LED packet with bad length %u (expected 1)",
+                     (unsigned)plen);
+            break;
+        }
+        S.stats.led_cmds++;
+        hm_led_set_bits(payload[0], HM_LED_SRC_HOST);
         break;
     case T_RESET:
         // cmd=4 = piVCCU-Standard-Primitive (siehe
@@ -261,20 +347,22 @@ static void handle_packet(const uint8_t *data, size_t len, uint32_t ip, uint16_t
         // (würde jeden normalen Container-Start 5 Min im flash-Modus
         // sticken; user-Argument 2026-05-08).
         //
-        // Application-Layer-Flash-Lock geht über den expliziten
-        // POST /api/source/uart/reset {"hold_in_bl":true}-Endpoint;
-        // bmcond's transport_rfnethm (Iter 6) acquired den dort
-        // explizit, dann erst cmd=4 als idempotent-RST.
+        // Wie beim Original-HB-RF-ETH ist cmd=4 ein Reset-Puls auf dem
+        // Modul; OpenCCU (detect_radio_module, hmip-copro-update,
+        // multimacd/rfd) bringt das Modul danach selbst vom Bootloader in
+        // die App.  Die UART-Source bleibt dabei an der Bridge.  Nur wenn
+        // das Modul seit dem ESP-Start noch nie erkannt wurde, läuft der
+        // volle BL→App-Boot-Probe.  Asynchron, damit dieser rx_task die
+        // Keepalives weiter beantwortet.
         //
         // Auf USB-Source ist cmd=4 ein Noop (HmIP-RFUSB-Stick hat keinen
         // am ESP32 schaltbaren RST-Pin, siehe pcb_basics_must_have).
         {
-            char tag[32] = {0};
-            esp_err_t r = source_uart_pulse_rst_only(tag, sizeof(tag));
+            esp_err_t r = source_uart_recover_after_hbrfeth_reset();
             if (r == ESP_OK) {
-                ESP_LOGW(TAG, "T_RESET (cmd=4): RST-Pulse done, Banner-Tag '%s'", tag);
+                ESP_LOGW(TAG, "T_RESET (cmd=4): UART reset scheduled");
             } else {
-                ESP_LOGW(TAG, "T_RESET (cmd=4): pulse_rst_only → %s "
+                ESP_LOGW(TAG, "T_RESET (cmd=4): UART reset scheduling → %s "
                               "(kein UART-Modul gesteckt? USB-only-Setup?)",
                          esp_err_to_name(r));
             }
@@ -283,10 +371,12 @@ static void handle_packet(const uint8_t *data, size_t len, uint32_t ip, uint16_t
     case T_STARTCONN:
         c->started = true;
         ESP_LOGI(TAG, "StartConn — frames will now flow");
+        led_local_update_locked(false);
         break;
     case T_STOPCONN:
         c->started = false;
         ESP_LOGI(TAG, "StopConn — frames suspended");
+        led_local_update_locked(false);
         break;
     case T_FRAME: {
         // Forward raw 0xfd-bytes to the source (USB stick).
@@ -362,7 +452,8 @@ static void keepalive_tick(void *arg)
     // Snapshot der KA-fälligen Clients unter Mutex, dann sendto ohne
     // Mutex über emit_typed (MSG_DONTWAIT).
     struct { uint32_t ip; uint16_t port; uint8_t cnt; } snap[SINK_HBRFETH_MAX_CLIENTS];
-    int nsnap = 0;
+    int  nsnap     = 0;
+    bool timed_out = false;
 
     xSemaphoreTake(S.mtx, portMAX_DELAY);
     for (int i = 0; i < SINK_HBRFETH_MAX_CLIENTS; i++) {
@@ -375,6 +466,7 @@ static void keepalive_tick(void *arg)
                      c->port);
             S.stats.keepalive_timeouts++;
             client_disconnect(c);
+            timed_out = true;
             continue;
         }
         snap[nsnap].ip   = c->ip;
@@ -382,6 +474,7 @@ static void keepalive_tick(void *arg)
         snap[nsnap].cnt  = c->tx_counter++;
         nsnap++;
     }
+    if (timed_out) led_local_update_locked(true);
     xSemaphoreGive(S.mtx);
 
     for (int i = 0; i < nsnap; i++) {

@@ -6,10 +6,10 @@
 // am eQ3-Pinheader-Adapter.  Pin-Belegung (Stand 2026-05-07, siehe
 // docs/breadboard_wiring.md):
 //
-//   GPIO17 → UART1 TX → eQ3-Pin 8  → Modul-RX (über R1 1K am HM-MOD-RPI-PCB)
-//   GPIO18 → UART1 RX ← eQ3-Pin 10 ← Modul-TX (über R2 1K am HM-MOD-RPI-PCB)
+//   UART1 TX → eQ3-Pin 8  → Modul-RX (P4: GPIO37; S3 wiring: GPIO17)
+//   UART1 RX ← eQ3-Pin 10 ← Modul-TX (P4 adapter: GPIO6; S3 wiring: GPIO18)
 //   GPIO16 → eQ3-Pin 12 → HM-MOD-RPI-PCB RST (TRX1.4 C2CK/RST, active LOW)
-//   GPIO7  → eQ3-Pin 35 → RPI-RF-MOD     RST (alternative)
+//   eQ3-Pin 35 → RPI-RF-MOD RST (P4: GPIO53; S3 wiring: GPIO7)
 //
 // Boot-Probe:
 //   1. RST GPIO16 active-LOW pulse → Release mit ESP-internem Pull-Up
@@ -33,6 +33,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
+#include "freertos/portmacro.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "driver/gpio.h"
@@ -40,10 +41,19 @@
 
 static const char *TAG = "src-uart";
 
-#define PIN_TX           17
-#define PIN_RX           18
+#ifndef RFNETHM_UART_TX_GPIO
+#define RFNETHM_UART_TX_GPIO 17
+#endif
+#ifndef RFNETHM_UART_RX_GPIO
+#define RFNETHM_UART_RX_GPIO 18
+#endif
+#ifndef RFNETHM_RPI_RESET_GPIO
+#define RFNETHM_RPI_RESET_GPIO 7
+#endif
+#define PIN_TX           RFNETHM_UART_TX_GPIO
+#define PIN_RX           RFNETHM_UART_RX_GPIO
 #define PIN_RST_HMMOD    16   // eQ3-Pin 12 (HM-MOD-RPI-PCB)
-#define PIN_RST_RPIRF    7    // eQ3-Pin 35 (RPI-RF-MOD alt)
+#define PIN_RST_RPIRF    RFNETHM_RPI_RESET_GPIO // eQ3-Pin 35 (RPI-RF-MOD alt)
 
 #define UART_NUM         UART_NUM_1
 #define BAUD             115200
@@ -66,6 +76,7 @@ static struct {
     source_t          source;
     QueueHandle_t     boot_q;
     SemaphoreHandle_t tx_mtx;
+    SemaphoreHandle_t lifecycle_mtx;
     hmu_decoder_t     decoder;
     bool              ready;
     bool              module_present;
@@ -74,7 +85,20 @@ static struct {
     int64_t           flash_lock_us;     // Lock-Zeitstempel für Auto-Release
     char              app_tag[32];
     char              describe_buf[80];
+    // RST-Pin, über den das Modul zuletzt geantwortet hat.  Braucht der
+    // HB-RF-ETH-Reset (cmd=4), der nur noch pulst (siehe
+    // reconnect_recovery_task).
+    bool              rst_known;
+    int               rst_pin;
+    int               rst_active_high;
+    // true während boot_probe() läuft: dann führt uart_frame_cb den
+    // Modul-Zustand nicht passiv mit, die Probe setzt ihn selbst.
+    volatile bool     probe_active;
 } S;
+
+// Keep HB-RF-ETH reconnect resets coalesced while one recovery is pending.
+static portMUX_TYPE s_recovery_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_recovery_pending;
 
 // Flash-Lock auto-release nach 5 Min Inaktivität — schützt vor
 // vergessenen Flash-Modi.
@@ -220,6 +244,17 @@ static void uart_frame_cb(void *ctx, uint8_t dst, uint8_t cnt,
            : klass == BOOT_TAG_BL  ? "Bootloader"
            :                         "unknown");
     post_boot_event(klass, tag);
+
+    // Passiv mitführen, wenn gerade keine eigene Probe läuft: Nach einem
+    // HB-RF-ETH-Reset (cmd=4) bringt der Host das Modul selbst vom
+    // Bootloader in die App.  Banner und IDENTIFY-Antworten, die dabei
+    // vorbeikommen, halten boot_done/app_tag aktuell (WebUI, mDNS,
+    // Legacy-Sink).
+    if (!S.probe_active && !S.flash_lock &&
+        (klass == BOOT_TAG_APP || klass == BOOT_TAG_BL)) {
+        snprintf(S.app_tag, sizeof(S.app_tag), "%s", tag);
+        S.boot_done = (klass == BOOT_TAG_APP);
+    }
 }
 
 // ───── TX-Helper für Boot-Probe + Source-tx ────────────────────────────
@@ -270,6 +305,15 @@ static module_family_t family_from_tag(const char *tag)
 #define POL_HM_MOD     0
 #define POL_RPI_RF     1
 
+// Merkt sich, über welchen RST-Pin (und mit welcher Polarität) das Modul
+// geantwortet hat.
+static void remember_rst(int pin, int active_high)
+{
+    S.rst_pin         = pin;
+    S.rst_active_high = active_high;
+    S.rst_known       = true;
+}
+
 // Versucht eine Reset-Pulse-Polarität auf einem Pin und prüft ob danach
 // ein Banner kommt.  Vorhandene Boot-Queue wird vorher gedrained.
 static bool try_reset_get_banner(int pin, int active_high, int wait_ms,
@@ -295,6 +339,7 @@ static bool reset_and_get_banner(boot_event_t *ev_out)
              PIN_RST_HMMOD);
     if (try_reset_get_banner(PIN_RST_HMMOD, POL_HM_MOD, 600, ev_out)) {
         ESP_LOGW(TAG, "Banner via HM-MOD-RST — Modul ist HM-MOD-Familie");
+        remember_rst(PIN_RST_HMMOD, POL_HM_MOD);
         return true;
     }
 
@@ -311,14 +356,15 @@ static bool reset_and_get_banner(boot_event_t *ev_out)
     // CHANGE_APP-Push war ähnlich: 1500→3500 ms).
     if (try_reset_get_banner(PIN_RST_RPIRF, POL_RPI_RF, 3000, ev_out)) {
         ESP_LOGW(TAG, "Banner via RPI-RF-MOD-RST — Modul ist RPI-RF-MOD-Familie");
+        remember_rst(PIN_RST_RPIRF, POL_RPI_RF);
         return true;
     }
     return false;
 }
 
 // Boot-Probe — full-cycle: RST+Banner-Discovery, dann CHANGE_APP wenn
-// nötig, finaler App-Mode verifiziert.
-static bool boot_probe(uint8_t *cnt_io)
+// nötig, finaler App-Mode verifiziert.  Aufruf nur über boot_probe().
+static bool boot_probe_inner(uint8_t *cnt_io)
 {
     // 3500ms: RPI-RF-MOD/DualCoPro braucht nach CHANGE_APP empirisch
     // ~2200ms bis der App-Push kommt (Live-Probe 2026-05-11).  HM-MOD ist
@@ -405,7 +451,24 @@ static bool boot_probe(uint8_t *cnt_io)
     }
 
     snprintf(S.app_tag, sizeof(S.app_tag), "%s", saved_tag);
+
+    // Kam kein Banner (Modul war schon in der App), kennt reset_and_get_
+    // banner() den Pin nicht.  Dann aus der Modul-Familie ableiten: am
+    // UART ist DualCoPro das RPI-RF-MOD, Co_CPU das HM-MOD-RPI-PCB.
+    if (!S.rst_known) {
+        module_family_t fam = family_from_tag(saved_tag);
+        if (fam == FAMILY_DUALCOPRO)    remember_rst(PIN_RST_RPIRF, POL_RPI_RF);
+        else if (fam == FAMILY_LEGACY)  remember_rst(PIN_RST_HMMOD, POL_HM_MOD);
+    }
     return true;
+}
+
+static bool boot_probe(uint8_t *cnt_io)
+{
+    S.probe_active = true;
+    bool ok = boot_probe_inner(cnt_io);
+    S.probe_active = false;
+    return ok;
 }
 
 // ───── RX-Pump-Task ────────────────────────────────────────────────────
@@ -464,6 +527,7 @@ static bool op_ready(source_t *src) { (void)src; return S.ready; }
 static esp_err_t op_reset(source_t *src)
 {
     (void)src;
+    xSemaphoreTake(S.lifecycle_mtx, portMAX_DELAY);
     S.ready     = false;
     S.boot_done = false;
     // boot_probe() macht eigene Reset-Sequenz mit Polaritäts-Discovery
@@ -472,8 +536,10 @@ static esp_err_t op_reset(source_t *src)
     if (ok) {
         S.ready     = true;
         S.boot_done = true;
+        xSemaphoreGive(S.lifecycle_mtx);
         return ESP_OK;
     }
+    xSemaphoreGive(S.lifecycle_mtx);
     return ESP_FAIL;
 }
 
@@ -503,6 +569,7 @@ static void init_task(void *arg)
     // 300 ms Settle nach UART-Setup
     vTaskDelay(pdMS_TO_TICKS(300));
 
+    xSemaphoreTake(S.lifecycle_mtx, portMAX_DELAY);
     ESP_LOGI(TAG, "starting boot probe (HM-MOD-RPI-PCB hypothesis):");
     uint8_t cnt = 0x01;
     if (boot_probe(&cnt)) {
@@ -512,6 +579,7 @@ static void init_task(void *arg)
     } else {
         ESP_LOGE(TAG, "Boot-Probe fehlgeschlagen — Source bleibt nicht-ready");
     }
+    xSemaphoreGive(S.lifecycle_mtx);
 
     // Pump-Task läuft schon (uart_rx_task wurde in source_uart_init gestartet),
     // boot_done==true gibt jetzt den Fanout frei.
@@ -525,6 +593,11 @@ source_t *source_uart_init(void)
     memset(&S, 0, sizeof(S));
     S.boot_q          = xQueueCreate(8, sizeof(boot_event_t));
     S.tx_mtx          = xSemaphoreCreateMutex();
+    S.lifecycle_mtx   = xSemaphoreCreateMutex();
+    if (!S.boot_q || !S.tx_mtx || !S.lifecycle_mtx) {
+        ESP_LOGE(TAG, "UART synchronization allocation failed");
+        return NULL;
+    }
     S.source.ops      = &s_uart_ops;
     S.source.short_id = "uart";
 
@@ -572,43 +645,73 @@ bool source_uart_is_flash_locked(void)
     return S.flash_lock;
 }
 
-esp_err_t source_uart_pulse_rst_only(char *tag_out, size_t tag_cap)
+static void reconnect_recovery_task(void *arg)
 {
-    if (tag_out && tag_cap) tag_out[0] = '\0';
+    (void)arg;
+    xSemaphoreTake(S.lifecycle_mtx, portMAX_DELAY);
 
-    ESP_LOGW(TAG, "==== pulse_rst_only — HW-Layer-Primitive (kein flash_lock) ====");
-
-    // Modul-State markieren: nach Pulse ist's im BL, aber app_tag NICHT
-    // pre-emptiv leeren — wenn der Banner-wait timeout schlägt (z.B.
-    // unter Last bei vielen cmd=4 in Folge), behalten wir den letzten
-    // bekannten Tag statt einer leeren Anzeige.  Sonst kumulieren
-    // failed Probes zu uart.tag=='' + boot=False obwohl das Modul real
-    // weiterläuft (Bug-Symptom 2026-05-11).
-    S.boot_done = false;
-    // S.ready BLEIBT true — UART-TX-Pfad bleibt offen, bmcond/multimacd
-    // kann sofort weiterarbeiten ohne erst auf Probe-Cycle zu warten.
-
-    boot_event_t ev = { .klass = BOOT_TAG_NONE };
-    bool got = reset_and_get_banner(&ev);
-
-    boot_event_t extra;
-    while (wait_boot_event(&extra, pdMS_TO_TICKS(200))) {
-        if (ev.klass == BOOT_TAG_UNKNOWN || ev.klass == BOOT_TAG_NONE) ev = extra;
+    if (S.flash_lock) {
+        ESP_LOGW(TAG, "HB-RF-ETH reconnect reset ignored while flash lock is active");
+    } else if (S.ready && S.rst_known) {
+        // Wie der Original-HB-RF-ETH: cmd=4 ist ein reiner Reset-Puls.
+        // Das Modul startet danach im Bootloader, und der Host bringt es
+        // selbst in die App (OpenCCU: detect_radio_module,
+        // hmip-copro-update, multimacd/rfd, dieselben Werkzeuge wie beim
+        // RPI-RF-MOD am Pi-GPIO).  Die Source bleibt ready und an der
+        // Bridge, Host-Befehle und Modul-Antworten fliessen durchgehend.
+        //
+        // Bis v0.17.0 lief hier die volle BL->App-Probe mit ready=false.
+        // Der Supervisor hängte die Source dafür ~3,5 s ab, Host-TX wurde
+        // verworfen (br.tx_drop) und RX nicht weitergereicht, während der
+        // Host parallel selbst zwischen Bootloader und App umschaltete
+        // (beobachtet 2026-10-24 beim OpenCCU-Start).
+        ESP_LOGW(TAG, "HB-RF-ETH reset: RST pulse on GPIO%d (%s), host drives BL->App",
+                 S.rst_pin, S.rst_active_high ? "active-HIGH" : "active-LOW");
+        S.boot_done = false;
+        reset_pulse_pol(S.rst_pin, S.rst_active_high);
+    } else {
+        // Modul seit ESP-Start nie erkannt oder nicht ready: voller
+        // Boot-Probe wie beim Start (findet dabei auch den RST-Pin).
+        ESP_LOGW(TAG, "HB-RF-ETH reconnect reset: restarting full UART boot probe");
+        S.ready     = false;
+        S.boot_done = false;
+        uint8_t cnt = 0x01;
+        if (boot_probe(&cnt)) {
+            S.boot_done = true;
+            S.ready     = true;
+            ESP_LOGW(TAG, "UART-Source recovered after HB-RF-ETH reset ('%s')",
+                     S.app_tag);
+        } else {
+            ESP_LOGE(TAG, "UART recovery after HB-RF-ETH reset failed; source remains not-ready");
+        }
     }
 
-    if (!got) {
-        ESP_LOGE(TAG, "pulse_rst_only: kein Banner-Tag empfangen — app_tag '%s' bleibt erhalten",
-                 S.app_tag);
-        return ESP_FAIL;
-    }
+    xSemaphoreGive(S.lifecycle_mtx);
+    taskENTER_CRITICAL(&s_recovery_mux);
+    s_recovery_pending = false;
+    taskEXIT_CRITICAL(&s_recovery_mux);
+    vTaskDelete(NULL);
+}
 
-    snprintf(S.app_tag, sizeof(S.app_tag), "%s", ev.tag);
-    if (tag_out && tag_cap) {
-        snprintf(tag_out, tag_cap, "%s", ev.tag);
+esp_err_t source_uart_recover_after_hbrfeth_reset(void)
+{
+    taskENTER_CRITICAL(&s_recovery_mux);
+    if (s_recovery_pending) {
+        taskEXIT_CRITICAL(&s_recovery_mux);
+        ESP_LOGI(TAG, "HB-RF-ETH reconnect recovery already pending");
+        return ESP_OK;
     }
-    ESP_LOGW(TAG, "pulse_rst_only done — Tag '%s' (%s)", ev.tag,
-             ev.klass == BOOT_TAG_BL ? "BL" :
-             ev.klass == BOOT_TAG_APP ? "App" : "?");
+    s_recovery_pending = true;
+    taskEXIT_CRITICAL(&s_recovery_mux);
+
+    if (xTaskCreate(reconnect_recovery_task, "src-uart-recover", 4096,
+                    NULL, 4, NULL) != pdPASS) {
+        taskENTER_CRITICAL(&s_recovery_mux);
+        s_recovery_pending = false;
+        taskEXIT_CRITICAL(&s_recovery_mux);
+        ESP_LOGE(TAG, "could not schedule UART recovery task");
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
@@ -616,6 +719,8 @@ esp_err_t source_uart_reset_for_flash(bool hold_in_bl,
                                       char *tag_out, size_t tag_cap)
 {
     if (tag_out && tag_cap) tag_out[0] = '\0';
+    if (!S.lifecycle_mtx) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(S.lifecycle_mtx, portMAX_DELAY);
 
     if (hold_in_bl) {
         ESP_LOGW(TAG, "==== reset_for_flash(hold_in_bl=true) — Modul wird im BL gehalten ====");
@@ -635,6 +740,7 @@ esp_err_t source_uart_reset_for_flash(bool hold_in_bl,
         if (!got) {
             ESP_LOGE(TAG, "reset_for_flash: kein Banner-Tag empfangen");
             S.flash_lock = false;
+            xSemaphoreGive(S.lifecycle_mtx);
             return ESP_FAIL;
         }
 
@@ -651,6 +757,7 @@ esp_err_t source_uart_reset_for_flash(bool hold_in_bl,
         ESP_LOGW(TAG, "==== Flash-Lock aktiv — Tag '%s' (%s) ====", ev.tag,
                  ev.klass == BOOT_TAG_BL ? "BL" :
                  ev.klass == BOOT_TAG_APP ? "App" : "?");
+        xSemaphoreGive(S.lifecycle_mtx);
         return ESP_OK;
     }
 
@@ -666,7 +773,9 @@ esp_err_t source_uart_reset_for_flash(bool hold_in_bl,
         S.ready     = true;
         S.boot_done = true;
         if (tag_out && tag_cap) snprintf(tag_out, tag_cap, "%s", S.app_tag);
+        xSemaphoreGive(S.lifecycle_mtx);
         return ESP_OK;
     }
+    xSemaphoreGive(S.lifecycle_mtx);
     return ESP_FAIL;
 }
