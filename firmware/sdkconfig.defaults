@@ -76,3 +76,7 @@ CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
 # bei parallelem Connect-Storm gezeigt — der Pool war ausgeschöpft.
 # 16 gibt genug Reserve für 4+4+4 sink-clients + httpd + listener.
 CONFIG_LWIP_MAX_SOCKETS=16
+
+# Same OTA layout for PlatformIO and native ESP-IDF builds.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_ota.csv"
