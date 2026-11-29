@@ -24,3 +24,8 @@ UDP CRCs. The CCU parser interprets 0xc8 / 2 as 100 percent.
 This proves identical forwarding of that particular response. It does not prove
 that the RF measurement is correct or exclude initialization, power or local
 interference as causes of different behavior from a direct USB attachment.
+
+DTR/RTS diagnostic (0.19.3): a verified modem-status readback confirmed both
+individual line changes. The real carrier reply stayed at 99% with DTR inactive
+and 100% with RTS inactive; the restored baseline was 98.5%. Both lines were
+restored active. This short test did not remove the high carrier report.

@@ -30,5 +30,7 @@ typedef struct {
 void source_usb_get_stats(source_usb_stats_t *out);
 // Cached read-only snapshots; this function sends no USB requests.
 void source_usb_get_init_diagnostics(char *out, size_t capacity);
+// Volatile diagnostic control; disabled when USB initialization diagnostics are off.
+esp_err_t source_usb_set_control_lines(bool dtr, bool rts);
 
 #endif // RFNETHM_SOURCE_USB_H

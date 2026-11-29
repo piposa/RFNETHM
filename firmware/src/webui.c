@@ -199,6 +199,35 @@ static void json_escape(const char *src, char *dst, size_t dst_cap)
 
 // ───── /api/status ──────────────────────────────────────────────────────
 
+static bool json_field_truthy(const char *in, const char *key);
+
+static esp_err_t h_usb_control_lines(httpd_req_t *req)
+{
+    char body[128] = {0};
+    if (req->content_len <= 0 || req->content_len >= sizeof(body)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid diagnostic request");
+        return ESP_FAIL;
+    }
+    int total = 0;
+    while (total < req->content_len) {
+        int n = httpd_req_recv(req, body + total, req->content_len - total);
+        if (n <= 0) return ESP_FAIL;
+        total += n;
+    }
+    if (!strstr(body, "\"dtr\"") || !strstr(body, "\"rts\"")) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "dtr and rts required");
+        return ESP_FAIL;
+    }
+    esp_err_t err = source_usb_set_control_lines(json_field_truthy(body, "dtr"),
+                                               json_field_truthy(body, "rts"));
+    if (err != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
 static esp_err_t h_usb_init_diagnostics(httpd_req_t *req)
 {
     char buf[750];
@@ -1120,6 +1149,7 @@ esp_err_t webui_init(uint16_t port)
     u = (httpd_uri_t){ .uri = "/api/reboot",               .method = HTTP_POST, .handler = h_reboot     }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/ota",                  .method = HTTP_POST, .handler = h_ota        }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/tasks",                .method = HTTP_GET,    .handler = h_tasks            }; httpd_register_uri_handler(s_http, &u);
+    u = (httpd_uri_t){ .uri = "/api/usb/control-lines", .method = HTTP_POST, .handler = h_usb_control_lines }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/usb/init-diagnostics", .method = HTTP_GET, .handler = h_usb_init_diagnostics }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/coredump",             .method = HTTP_GET,    .handler = h_coredump_get     }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/coredump",             .method = HTTP_DELETE, .handler = h_coredump_delete  }; httpd_register_uri_handler(s_http, &u);

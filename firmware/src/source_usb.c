@@ -270,6 +270,27 @@ void source_usb_get_init_diagnostics(char *out, size_t capacity)
              snap[1][0] ? snap[1] : "null", snap[2][0] ? snap[2] : "null");
 }
 
+// Diagnostic-only, volatile control-line change; no radio commands or OTP writes.
+esp_err_t source_usb_set_control_lines(bool dtr, bool rts)
+{
+#if RFNETHM_USB_INIT_DIAGNOSTICS
+    if (xSemaphoreTake(S.tx_mtx, pdMS_TO_TICKS(500)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    cdc_acm_dev_hdl_t cdc = S.cdc;
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (cdc && S.ready) {
+        uint16_t value = 0x0300 | (dtr ? 1 : 0) | (rts ? 2 : 0);
+        err = cdc_acm_host_send_custom_request(cdc, CP210X_REQTYPE_OUT,
+                                             CP210X_SET_MHS, value, 0, 0, NULL);
+        if (err == ESP_OK) cp210x_snapshot(cdc, 2, "control_lines_test");
+    }
+    xSemaphoreGive(S.tx_mtx);
+    return err;
+#else
+    (void)dtr; (void)rts;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
 // ───── CP210x bmcond-Init-Sequenz (volatile only) ───────────────────────
 
 static esp_err_t cp210x_init(cdc_acm_dev_hdl_t cdc)
