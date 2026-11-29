@@ -7,6 +7,7 @@
 #include "sink_hbrfeth.h"
 #include "bridge.h"
 #include "hmu_frame.h"
+#include "carrier_override.h"
 #include "net.h"
 #include "source_uart.h"
 #include "hm_led.h"
@@ -22,6 +23,7 @@
 #include <errno.h>
 
 static const char *TAG = "sink-hb";
+static carrier_override_t s_carrier_filter;
 
 #define T_CONNECT     0
 #define T_DISCONNECT  1
@@ -60,6 +62,7 @@ static struct {
 // ───── Helpers ──────────────────────────────────────────────────────────
 
 static void client_disconnect(hb_client_t *c);
+static void on_rx_unfiltered(sink_t *self, const uint8_t *data, size_t len);
 
 static hb_client_t *find(uint32_t ip, uint16_t port)
 {
@@ -384,6 +387,7 @@ static void handle_packet(const uint8_t *data, size_t len, uint32_t ip, uint16_t
         // cdc_acm_host_data_tx_blocking().
         S.stats.rx_frames_from_clients++;
         xSemaphoreGive(S.mtx);
+        carrier_override_observe_tx(&s_carrier_filter, payload, plen);
         bridge_tx_to_source(&S.self, payload, plen);
         return;  // mtx already released
     }
@@ -480,6 +484,7 @@ static void keepalive_tick(void *arg)
     for (int i = 0; i < nsnap; i++) {
         emit_typed(snap[i].ip, snap[i].port, T_KEEPALIVE, snap[i].cnt, NULL, 0);
     }
+
 }
 
 // ───── sink_t-Hooks ─────────────────────────────────────────────────────
@@ -487,7 +492,7 @@ static void keepalive_tick(void *arg)
 // USB-Source hat RX-Bytes geliefert → für jeden „started" Client als
 // Type-7-Frame raussenden.  Bytes sind die rohen 0xfd-HMUARTLGW-Frames
 // die das hb_rf_eth-Kernel-Modul direkt erwartet.
-static void on_rx(sink_t *self, const uint8_t *data, size_t len)
+static void on_rx_unfiltered(sink_t *self, const uint8_t *data, size_t len)
 {
     (void)self;
     if (!data || !len) return;
@@ -518,6 +523,16 @@ static void on_rx(sink_t *self, const uint8_t *data, size_t len)
     for (int i = 0; i < nsnap; i++) {
         emit_typed(snap[i].ip, snap[i].port, T_FRAME, snap[i].cnt, data, len);
     }
+}
+
+static void emit_filtered(void *ctx, const uint8_t *data, size_t len)
+{
+    on_rx_unfiltered((sink_t *)ctx, data, len);
+}
+
+static void on_rx(sink_t *self, const uint8_t *data, size_t len)
+{
+    carrier_override_rx(&s_carrier_filter, data, len, emit_filtered, self);
 }
 
 static const char *describe(sink_t *s)
@@ -563,6 +578,9 @@ sink_t *sink_hbrfeth_init(uint16_t port)
     S.sock = -1;
     S.mtx  = xSemaphoreCreateMutex();
     S.self.ops = &s_ops;
+    carrier_override_init(&s_carrier_filter);
+    if (RFNETHM_CARRIER_SENSE_OVERRIDE >= 0)
+        ESP_LOGW(TAG, "TEST MODE: Carrier Sense to CCU forced to %d percent", RFNETHM_CARRIER_SENSE_OVERRIDE);
     return &S.self;
 }
 
@@ -572,5 +590,8 @@ void sink_hbrfeth_get_stats(sink_hbrfeth_stats_t *out)
     xSemaphoreTake(S.mtx, portMAX_DELAY);
     *out = S.stats;
     out->port = S.port;
+    out->carrier_override = RFNETHM_CARRIER_SENSE_OVERRIDE;
+    out->carrier_events_rewritten = atomic_load(&s_carrier_filter.events_rewritten);
+    out->carrier_replies_rewritten = atomic_load(&s_carrier_filter.replies_rewritten);
     xSemaphoreGive(S.mtx);
 }

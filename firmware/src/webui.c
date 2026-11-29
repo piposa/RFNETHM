@@ -324,7 +324,8 @@ static esp_err_t h_status(httpd_req_t *req)
                   "\"rx\":%u,\"tx\":%u},"
           "\"hb\":{\"port\":%u,\"clients\":%d,\"connects\":%u,\"disconnects\":%u,"
                   "\"ka_timeouts\":%u,\"bad_crc\":%u,\"rx\":%u,\"tx\":%u,"
-                  "\"led_cmds\":%u},"
+                  "\"led_cmds\":%u,\"carrier_override\":%d,"
+                  "\"carrier_events_rewritten\":%u,\"carrier_replies_rewritten\":%u},"
           "\"led\":{\"enabled\":%s,\"r\":%s,\"g\":%s,\"b\":%s,\"src\":\"%s\","
                    "\"hold\":%s,\"host_cmds\":%u,\"host_known\":%s,"
                    "\"restored\":%s,\"changes\":%u,"
@@ -368,7 +369,8 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)hs.total_connects, (unsigned)hs.total_disconnects,
         (unsigned)hs.keepalive_timeouts, (unsigned)hs.bad_crc,
         (unsigned)hs.rx_frames_from_clients, (unsigned)hs.tx_frames_to_clients,
-        (unsigned)hs.led_cmds,
+        (unsigned)hs.led_cmds, hs.carrier_override,
+        (unsigned)hs.carrier_events_rewritten, (unsigned)hs.carrier_replies_rewritten,
         led.enabled ? "true" : "false",
         led.red   ? "true" : "false",
         led.green ? "true" : "false",

@@ -38,6 +38,9 @@
 sink_t *sink_hbrfeth_init(uint16_t port);
 
 typedef struct {
+    int carrier_override; // -1 disabled, otherwise forced percentage
+    uint32_t carrier_events_rewritten;
+    uint32_t carrier_replies_rewritten;
     uint16_t port;
     int      active_clients;
     uint32_t total_connects;

@@ -1,6 +1,7 @@
 set(RFNETHM_SOURCES
     "main.c"
     "hmu_frame.c"
+    "carrier_override.c"
     "bridge.c"
     "source_uart.c"
     "sink_debug.c"
@@ -50,4 +51,8 @@ if(IDF_TARGET STREQUAL "esp32p4")
         RFNETHM_LED_RED_GPIO=46
         RFNETHM_LED_GREEN_GPIO=27
         RFNETHM_LED_BLUE_GPIO=45)
+endif()
+
+if(DEFINED RFNETHM_CARRIER_SENSE_OVERRIDE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE RFNETHM_CARRIER_SENSE_OVERRIDE=${RFNETHM_CARRIER_SENSE_OVERRIDE})
 endif()
