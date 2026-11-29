@@ -277,7 +277,7 @@ static esp_err_t encode_and_send(uint8_t dst, uint8_t cnt,
     cdc_acm_dev_hdl_t cdc = S.cdc;
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (cdc) {
-        err = cdc_acm_host_data_tx_blocking(cdc, out, (size_t)n, pdMS_TO_TICKS(500));
+        err = cdc_acm_host_data_tx_blocking(cdc, out, (size_t)n, 500 /* timeout_ms */);
     }
     xSemaphoreGive(S.tx_mtx);
     if (err != ESP_OK) {
@@ -446,7 +446,7 @@ static esp_err_t op_tx(source_t *src, const uint8_t *data, size_t len)
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (cdc) {
         err = cdc_acm_host_data_tx_blocking(cdc, (uint8_t *)data, len,
-                                            pdMS_TO_TICKS(500));
+                                            500 /* timeout_ms */);
     }
     xSemaphoreGive(S.tx_mtx);
     return err;
