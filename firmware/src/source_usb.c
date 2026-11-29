@@ -224,6 +224,52 @@ static void cdc_event_cb(const cdc_acm_host_dev_event_data_t *event, void *user_
     }
 }
 
+// Read-only startup snapshots. Disable with -DRFNETHM_USB_INIT_DIAGNOSTICS=0.
+#ifndef RFNETHM_USB_INIT_DIAGNOSTICS
+#define RFNETHM_USB_INIT_DIAGNOSTICS 1
+#endif
+static portMUX_TYPE s_diag_mux = portMUX_INITIALIZER_UNLOCKED;
+static char s_init_diag[3][240];
+
+static void cp210x_snapshot(cdc_acm_dev_hdl_t cdc, unsigned slot, const char *phase)
+{
+#if RFNETHM_USB_INIT_DIAGNOSTICS
+    uint8_t baud[4] = {0}, line[2] = {0}, flow[16] = {0}, modem = 0;
+    const uint8_t in = USB_BM_REQUEST_TYPE_TYPE_VENDOR |
+                       USB_BM_REQUEST_TYPE_RECIP_INTERFACE | USB_BM_REQUEST_TYPE_DIR_IN;
+    esp_err_t eb = cdc_acm_host_send_custom_request(cdc, in, 0x1D, 0, 0, 4, baud);
+    esp_err_t el = cdc_acm_host_send_custom_request(cdc, in, 0x04, 0, 0, 2, line);
+    esp_err_t ef = cdc_acm_host_send_custom_request(cdc, in, 0x14, 0, 0, 16, flow);
+    esp_err_t em = cdc_acm_host_send_custom_request(cdc, in, 0x08, 0, 0, 1, &modem);
+    char flow_hex[33];
+    for (unsigned i = 0; i < sizeof(flow); i++) snprintf(flow_hex + i * 2, 3, "%02x", flow[i]);
+    uint32_t baudrate = (uint32_t)baud[0] | (uint32_t)baud[1] << 8 |
+                        (uint32_t)baud[2] << 16 | (uint32_t)baud[3] << 24;
+    char json[240];
+    snprintf(json, sizeof(json),
+             "{\"phase\":\"%s\",\"baud\":%lu,\"line\":%u,\"flow_hex\":\"%s\","
+             "\"modem\":%u,\"read_errors\":[%d,%d,%d,%d]}",
+             phase, (unsigned long)baudrate, (unsigned)(line[0] | line[1] << 8),
+             flow_hex, modem, (int)eb, (int)el, (int)ef, (int)em);
+    portENTER_CRITICAL(&s_diag_mux);
+    memcpy(s_init_diag[slot], json, sizeof(json));
+    portEXIT_CRITICAL(&s_diag_mux);
+    ESP_LOGI(TAG, "CP210x init diagnostic: %s", json);
+#else
+    (void)cdc; (void)slot; (void)phase;
+#endif
+}
+
+void source_usb_get_init_diagnostics(char *out, size_t capacity)
+{
+    char snap[3][240];
+    portENTER_CRITICAL(&s_diag_mux);
+    memcpy(snap, s_init_diag, sizeof(snap));
+    portEXIT_CRITICAL(&s_diag_mux);
+    snprintf(out, capacity, "[%s,%s,%s]", snap[0][0] ? snap[0] : "null",
+             snap[1][0] ? snap[1] : "null", snap[2][0] ? snap[2] : "null");
+}
+
 // ───── CP210x bmcond-Init-Sequenz (volatile only) ───────────────────────
 
 static esp_err_t cp210x_init(cdc_acm_dev_hdl_t cdc)
@@ -244,6 +290,7 @@ static esp_err_t cp210x_init(cdc_acm_dev_hdl_t cdc)
         { CP210X_PURGE,        0x000F, 0,  NULL,                "6. PURGE TX+RX+queues" },
     };
 
+    cp210x_snapshot(cdc, 0, "before_init");
     for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
         esp_err_t err = cdc_acm_host_send_custom_request(
             cdc, CP210X_REQTYPE_OUT,
@@ -254,6 +301,8 @@ static esp_err_t cp210x_init(cdc_acm_dev_hdl_t cdc)
             return err;
         }
         ESP_LOGI(TAG, "  %s — OK", steps[i].label);
+        if (steps[i].bRequest == CP210X_SET_FLOW) cp210x_snapshot(cdc, 1, "after_flow");
+        if (steps[i].bRequest == CP210X_PURGE) cp210x_snapshot(cdc, 2, "after_purge");
     }
     return ESP_OK;
 }

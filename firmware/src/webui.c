@@ -199,6 +199,14 @@ static void json_escape(const char *src, char *dst, size_t dst_cap)
 
 // ───── /api/status ──────────────────────────────────────────────────────
 
+static esp_err_t h_usb_init_diagnostics(httpd_req_t *req)
+{
+    char buf[750];
+    source_usb_get_init_diagnostics(buf, sizeof(buf));
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, buf);
+}
+
 static esp_err_t h_status(httpd_req_t *req)
 {
     bridge_stats_t       bs;  bridge_get_stats(&bs);
@@ -1112,6 +1120,7 @@ esp_err_t webui_init(uint16_t port)
     u = (httpd_uri_t){ .uri = "/api/reboot",               .method = HTTP_POST, .handler = h_reboot     }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/ota",                  .method = HTTP_POST, .handler = h_ota        }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/tasks",                .method = HTTP_GET,    .handler = h_tasks            }; httpd_register_uri_handler(s_http, &u);
+    u = (httpd_uri_t){ .uri = "/api/usb/init-diagnostics", .method = HTTP_GET, .handler = h_usb_init_diagnostics }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/coredump",             .method = HTTP_GET,    .handler = h_coredump_get     }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/coredump",             .method = HTTP_DELETE, .handler = h_coredump_delete  }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/update/check",         .method = HTTP_GET,    .handler = h_update_check     }; httpd_register_uri_handler(s_http, &u);

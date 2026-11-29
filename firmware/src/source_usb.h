@@ -28,5 +28,7 @@ typedef struct {
 } source_usb_stats_t;
 
 void source_usb_get_stats(source_usb_stats_t *out);
+// Cached read-only snapshots; this function sends no USB requests.
+void source_usb_get_init_diagnostics(char *out, size_t capacity);
 
 #endif // RFNETHM_SOURCE_USB_H
