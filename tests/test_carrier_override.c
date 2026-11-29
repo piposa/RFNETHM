@@ -11,6 +11,7 @@ static size_t frame(uint8_t *out, uint8_t dst, uint8_t cnt, const uint8_t *p, si
 { int count=hmu_frame_encode(dst,cnt,p,n,out,HMU_MAX_FRAME_ESC); assert(count>0); return (size_t)count; }
 static void feed(carrier_override_t *s, const uint8_t *wire, size_t n, size_t step)
 { for(size_t off=0;off<n;off+=step) carrier_override_rx(s,wire+off,n-off<step?n-off:step,emit,NULL); }
+#if RFNETHM_CARRIER_SENSE_OVERRIDE >= 0
 int main(void)
 {
     uint8_t wire[HMU_MAX_FRAME_ESC], expected[HMU_MAX_FRAME_ESC], query[HMU_MAX_FRAME_ESC];
@@ -51,3 +52,24 @@ int main(void)
     assert(output_len==5+e && !memcmp(output_bytes,wire,5) && !memcmp(output_bytes+5,expected,e));
     puts("PASS: carrier events/replies, duty counter reuse, fragmentation, escaping, CRCs, unrelated frames, resynchronization");
 }
+
+#else
+int main(void)
+{
+    carrier_override_t s; carrier_override_init(&s);
+    uint8_t wire[HMU_MAX_FRAME_ESC], query[HMU_MAX_FRAME_ESC];
+    const uint8_t event[] = {0x0b, 0xc8, 2}, response[] = {4,1,0xc8}, command[] = {0x0a};
+    const uint8_t *payloads[] = {event, response};
+    for (size_t k = 0; k < 2; k++) {
+        size_t q = frame(query, 1, 0xfd, command, 1);
+        carrier_override_observe_tx(&s, query, q);
+        size_t n = frame(wire, 1, 0xfd, payloads[k], 3);
+        for (size_t step = 1; step < 25; step++) {
+            output_len = 0; feed(&s, wire, n, step);
+            assert(output_len == n && !memcmp(output_bytes, wire, n));
+        }
+    }
+    assert(atomic_load(&s.events_rewritten)==0 && atomic_load(&s.replies_rewritten)==0);
+    puts("PASS: compile-disabled override forwards real carrier events/replies byte-for-byte");
+}
+#endif

@@ -2,6 +2,7 @@
 #include "carrier_override.h"
 #include <string.h>
 
+#if RFNETHM_CARRIER_SENSE_OVERRIDE >= 0
 static void tx_frame(void *ctx, uint8_t dst, uint8_t cnt,
                      const uint8_t *payload, size_t len)
 {
@@ -11,20 +12,29 @@ static void tx_frame(void *ctx, uint8_t dst, uint8_t cnt,
         atomic_store(&s->carrier_query[cnt], len == 1 && payload[0] == 0x0a);
 }
 
+#endif
+
 void carrier_override_init(carrier_override_t *s)
 {
     memset(s, 0, sizeof(*s));
     for (unsigned i = 0; i < 256; i++) atomic_init(&s->carrier_query[i], 0);
     atomic_init(&s->events_rewritten, 0);
     atomic_init(&s->replies_rewritten, 0);
+#if RFNETHM_CARRIER_SENSE_OVERRIDE >= 0
     hmu_decoder_init(&s->tx_decoder, tx_frame, s);
+#endif
 }
 
 void carrier_override_observe_tx(carrier_override_t *s, const uint8_t *data, size_t len)
 {
-    if (RFNETHM_CARRIER_SENSE_OVERRIDE >= 0) hmu_decoder_feed(&s->tx_decoder, data, len);
+#if RFNETHM_CARRIER_SENSE_OVERRIDE >= 0
+    hmu_decoder_feed(&s->tx_decoder, data, len);
+#else
+    (void)s; (void)data; (void)len;
+#endif
 }
 
+#if RFNETHM_CARRIER_SENSE_OVERRIDE >= 0
 typedef struct {
     carrier_emit_fn emit;
     void *ctx;
@@ -53,10 +63,15 @@ static void flush_candidate(carrier_override_t *s, output_t *o)
     s->collecting = s->escape = false;
 }
 
+#endif
+
 void carrier_override_rx(carrier_override_t *s, const uint8_t *data, size_t len,
                          carrier_emit_fn emit, void *ctx)
 {
-    if (RFNETHM_CARRIER_SENSE_OVERRIDE < 0) { emit(ctx, data, len); return; }
+#if RFNETHM_CARRIER_SENSE_OVERRIDE < 0
+    (void)s;
+    emit(ctx, data, len);
+#else
     output_t o = { .emit = emit, .ctx = ctx };
     for (size_t i = 0; i < len; i++) {
         uint8_t b = data[i];
@@ -121,4 +136,5 @@ void carrier_override_rx(carrier_override_t *s, const uint8_t *data, size_t len,
         }
     }
     if (o.used) o.emit(o.ctx, o.bytes, o.used);
+#endif
 }
