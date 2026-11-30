@@ -3,6 +3,7 @@
 #include "net.h"
 #include "diagnostics.h"
 #include "runtime_policy.h"
+#include "runtime_monitor.h"
 #include <stdatomic.h>
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -167,6 +168,7 @@ esp_err_t net_init(void)
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_cb, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT,   ESP_EVENT_ANY_ID, &event_cb, NULL));
 
+    runtime_monitor_start_network_probes();
     compute_names();
     esp_netif_set_hostname(s_sta_netif, s_host_buf);
 
@@ -327,9 +329,30 @@ static void sta_recovery_task(void *arg)
     (void)arg;
     uint32_t last_online = (uint32_t)(esp_timer_get_time()/1000), last_attempt = last_online;
     unsigned attempts = 0;
+    runtime_monitor_watch(RT_WIFI);
     while (true) {
         uint32_t ms = (uint32_t)(esp_timer_get_time()/1000);
-        if (s_connected) { last_online=ms; attempts=0; }
+        // Reconcile cached event state with the driver/netif on every pass.
+        // A lost/stalled event must not leave "connected" stuck true forever.
+        wifi_ap_record_t observed_ap;
+        esp_netif_ip_info_t observed_ip={0};
+        esp_err_t observed_link=esp_wifi_sta_get_ap_info(&observed_ap);
+        bool observed_up=observed_link==ESP_OK && esp_netif_get_ip_info(s_sta_netif,&observed_ip)==ESP_OK && observed_ip.ip.addr!=0;
+        if(observed_up) {
+            runtime_monitor_wifi_rssi(observed_ap.rssi);
+            if(!s_connected) {
+                snprintf(s_ip_buf,sizeof(s_ip_buf),IPSTR,IP2STR(&observed_ip.ip));
+                s_connected=true;s_connecting=false;diagnostics_wifi(true,0);
+                runtime_monitor_wifi_state_reconciled();
+                ESP_LOGW(TAG,"STA state reconciled: driver/netif already online");
+            }
+            last_online=ms;attempts=0;
+        } else if(s_connected) {
+            s_connected=false;s_connecting=false;diagnostics_wifi(false,-3);
+            runtime_monitor_wifi_state_reconciled();
+            ESP_LOGW(TAG,"STA state reconciled: driver/netif offline");
+        }
+        if(observed_link==ESP_ERR_WIFI_NOT_STARTED)s_sta_started=false;
         if (atomic_exchange(&s_resume_requested, false) && !s_connected) {
             s_connecting=false; attempts=0; last_attempt=ms-5000;
         }
@@ -366,6 +389,7 @@ static void sta_recovery_task(void *arg)
             }
             xSemaphoreGive(s_wifi_mux);
         }
+        runtime_monitor_progress(RT_WIFI);
         ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(1000));
     }
 }

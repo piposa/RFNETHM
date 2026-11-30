@@ -11,6 +11,8 @@
 #include "net.h"
 #include "source_uart.h"
 #include "hm_led.h"
+#include "runtime_monitor.h"
+#include "diagnostics.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -55,7 +57,6 @@ static struct {
     SemaphoreHandle_t     mtx;
     hb_client_t           clients[SINK_HBRFETH_MAX_CLIENTS];
     sink_hbrfeth_stats_t  stats;
-    esp_timer_handle_t    ka_timer;
     bool                  started_flag;
 } S;
 
@@ -451,15 +452,14 @@ static void keepalive_tick(void *arg)
     if (!S.started_flag) return;
     int64_t now = esp_timer_get_time();
 
-    // Läuft im shared esp_timer-Task — sendto() darf den NICHT lange
-    // blockieren (würde alle anderen periodischen Timer mitziehen).
+    // Own task: never block the shared ESP timer service.
     // Snapshot der KA-fälligen Clients unter Mutex, dann sendto ohne
     // Mutex über emit_typed (MSG_DONTWAIT).
     struct { uint32_t ip; uint16_t port; uint8_t cnt; } snap[SINK_HBRFETH_MAX_CLIENTS];
     int  nsnap     = 0;
     bool timed_out = false;
 
-    xSemaphoreTake(S.mtx, portMAX_DELAY);
+    if(xSemaphoreTake(S.mtx,pdMS_TO_TICKS(10))!=pdTRUE){runtime_monitor_keepalive_skip();return;}
     for (int i = 0; i < SINK_HBRFETH_MAX_CLIENTS; i++) {
         hb_client_t *c = &S.clients[i];
         if (!c->connected) continue;
@@ -485,6 +485,12 @@ static void keepalive_tick(void *arg)
         emit_typed(snap[i].ip, snap[i].port, T_KEEPALIVE, snap[i].cnt, NULL, 0);
     }
 
+}
+
+static void keepalive_task(void *arg)
+{
+    (void)arg;runtime_monitor_watch(RT_HB_KEEPALIVE);
+    while(true){keepalive_tick(NULL);runtime_monitor_progress(RT_HB_KEEPALIVE);vTaskDelay(pdMS_TO_TICKS(1000));}
 }
 
 // ───── sink_t-Hooks ─────────────────────────────────────────────────────
@@ -552,14 +558,8 @@ static esp_err_t op_start(sink_t *s)
     // nicht (Stack-Overflow bei eingehendem CONNECT, gemessen 2026-05-07).
     xTaskCreate(rx_task, "hb_rx", 6144, NULL, 4, NULL);
 
-    esp_timer_create_args_t a = {
-        .callback        = keepalive_tick,
-        .arg             = NULL,
-        .dispatch_method = ESP_TIMER_TASK,
-        .name            = "hb-ka",
-    };
-    if (esp_timer_create(&a, &S.ka_timer) == ESP_OK) {
-        esp_timer_start_periodic(S.ka_timer, KA_OUT_PERIOD_US);
+    if(xTaskCreate(keepalive_task,"hb_keepalive",4096,NULL,4,NULL)!=pdPASS){
+        diagnostics_fault(3,ESP_ERR_NO_MEM);return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
 }

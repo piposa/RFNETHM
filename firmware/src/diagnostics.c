@@ -2,6 +2,7 @@
 #include "diagnostics.h"
 #include "diag_journal.h"
 #include "runtime_policy.h"
+#include "runtime_monitor.h"
 #include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -68,9 +69,11 @@ void diagnostics_usb(diag_usb_t state) {
     portENTER_CRITICAL(&s_mux);if(S.usb!=state){S.usb=state;S.usb_ms=now_ms();if(state==DIAG_USB_FAILED){S.usb_failures++;S.usb_error_latched=true;}if(state==DIAG_USB_READY||state==DIAG_USB_MISSING)S.usb_error_latched=false;}portEXIT_CRITICAL(&s_mux);
 }
 void diagnostics_usb_daemon_progress(void) {
+    runtime_monitor_progress(RT_USB_HOST);
     portENTER_CRITICAL(&s_mux);S.usb_daemon_seen=true;S.daemon_ms=now_ms();portEXIT_CRITICAL(&s_mux);
 }
 void diagnostics_runtime_progress(bool network,bool radio,bool hb) {
+    runtime_monitor_progress(RT_SUPERVISOR);
     portENTER_CRITICAL(&s_mux);uint32_t ms=now_ms();S.supervisor_seen=true;S.sup_ms=ms;S.wifi=network;S.radio=radio;S.hb=hb;
     if(hb){S.hb_seen=true;S.hb_ms=ms;}portEXIT_CRITICAL(&s_mux);
 }
@@ -107,8 +110,13 @@ static esp_err_t led_write(const uint8_t rgb[3]) {
 static void diag_task(void *arg) {
     (void)arg;unsigned saved_revision=0;uint32_t saved_ms=0,saved_phase=UINT32_MAX;uint8_t prev_rgb[3]={255,255,255};
     rf_led_status_t previous={RF_LED_BOOT,UINT32_MAX};
+    uint32_t checkpoint_ms=now_ms();
     while(true){
-        uint32_t ms=now_ms();rf_health_input_t h;disk_t disk;unsigned rev;bool led_ready;
+        uint32_t ms=now_ms();
+        portENTER_CRITICAL(&s_mux);bool ota=S.ota;portEXIT_CRITICAL(&s_mux);
+        unsigned stalled=runtime_monitor_tick(ota);
+        bool runtime_fault=runtime_monitor_take_fault();
+        rf_health_input_t h;disk_t disk;unsigned rev;bool led_ready;
         portENTER_CRITICAL(&s_mux);
         if(S.wifi)S.wifi_ms=ms;
         uint32_t progress_age=S.supervisor_seen?ms-S.sup_ms:0;
@@ -118,10 +126,14 @@ static void diag_task(void *arg) {
             .hb=S.hb,.hb_seen=S.hb_seen,.supervisor_seen=S.supervisor_seen,.radio_timeouts=S.timeouts,
             .boot_ms=ms-S.boot_ms,.phase_ms=ms-S.phase_ms,.offline_ms=ms-S.wifi_ms,.usb_stage_ms=ms-S.usb_ms,
             .hb_age_ms=ms-S.hb_ms,.supervisor_age_ms=progress_age,.radio_timeout_age_ms=ms-S.timeout_ms};
+        if(stalled){h.supervisor_seen=true;h.supervisor_age_ms=3001;}
         S.led=rf_health_decide(&h);
+        if(stalled && S.disk.current.detail!=(int)stalled){S.disk.current.detail=stalled;S.revision++;}
+        if(runtime_fault)S.revision++;
+        if(ms-checkpoint_ms>=600000){checkpoint_ms=ms;S.revision++;}
         if(S.led.state==RF_LED_ERROR && (S.disk.current.error!=S.led.error ||
             previous.state!=RF_LED_ERROR || previous.error!=S.led.error)){
-            if(S.disk.current.error!=S.led.error)S.disk.current.detail=0;
+            if(S.disk.current.error!=S.led.error)S.disk.current.detail=stalled?(int)stalled:0;
             S.disk.current.error=S.led.error;S.revision++;
         }
         S.disk.current.uptime_s=(ms-S.boot_ms)/1000;disk=S.disk;rev=S.revision;led_ready=S.led_ready;
@@ -142,7 +154,7 @@ static void diag_task(void *arg) {
         memcpy(prev_rgb,rgb,3);
         // Save phase checkpoints promptly, runtime faults at most every 10 s.
         if(s_nvs && rev!=saved_revision && (disk.current.phase!=saved_phase || ms-saved_ms>=10000)){
-            esp_err_t err=nvs_set_blob(s_nvs,"state",&disk,sizeof(disk));if(err==ESP_OK)err=nvs_commit(s_nvs);
+            esp_err_t err=nvs_set_blob(s_nvs,"state",&disk,sizeof(disk));if(err==ESP_OK)err=runtime_monitor_save(s_nvs);if(err==ESP_OK)err=nvs_commit(s_nvs);
             portENTER_CRITICAL(&s_mux);S.storage_error=err;portEXIT_CRITICAL(&s_mux);
             if(err==ESP_OK){saved_revision=rev;saved_phase=disk.current.phase;}saved_ms=ms;
         }
@@ -158,6 +170,7 @@ void diagnostics_init(void) {
     else S.storage_error=err;
     rf_diag_journal_boot(&S.disk,loaded,esp_reset_reason());
     uint32_t boot=S.disk.current.boot;S.revision=1;
+    runtime_monitor_init(boot,s_nvs);
     if(s_nvs){err=nvs_set_blob(s_nvs,"state",&S.disk,sizeof(S.disk));if(err==ESP_OK)err=nvs_commit(s_nvs);S.storage_error=err;}
 #if !CONFIG_IDF_TARGET_ESP32P4
     err=led_init();S.led_ready=err==ESP_OK;if(err!=ESP_OK)ESP_LOGW(TAG,"board LED unavailable: %s",esp_err_to_name(err));
@@ -199,5 +212,6 @@ char *diagnostics_json(void) {
     cJSON_AddNumberToObject(o,"storage_error",storage);cJSON_AddNumberToObject(o,"wifi_disconnects",wifi_drops);cJSON_AddNumberToObject(o,"usb_failures",usb_fail);
     cJSON_AddItemToObject(o,"current",record_json(d.current));cJSON *a=cJSON_AddArrayToObject(o,"previous_boots");
     for(unsigned i=0;i<HISTORY;i++)if(d.history[i].boot)cJSON_AddItemToArray(a,record_json(d.history[i]));
+    cJSON_AddItemToObject(o,"runtime",runtime_monitor_json());
     char *out=cJSON_PrintUnformatted(o);cJSON_Delete(o);return out;
 }

@@ -1,4 +1,4 @@
-# Startup recovery and board diagnostics (0.19.6)
+# Startup recovery and board diagnostics (0.19.7)
 
 The S3 board LED is the WS2812-compatible RGB LED on GPIO48 of the YD V1.4
 board. It is separate from the RPI-RF-MOD LED outputs on GPIO4/5/6. It uses
@@ -76,3 +76,31 @@ AP recovery without a preceding disconnect event, LED priority/heartbeat,
 restoration of saved records after complete RAM loss and bounded boot history.
 The ESP32-S3 build and dashboard JavaScript are checked before OTA. Actual
 WS2812 colour output and power-on behaviour require a test on the real board.
+
+## Runtime isolation and diagnosis (0.19.7)
+
+USB CDC receive callbacks now only enqueue bytes without waiting; a separate
+worker decodes and forwards them. Queue overflow is counted and initiates USB
+recovery. Connection generations prevent queued data from an earlier handle
+being processed after reopening. The HB keepalive runs in its own task rather
+than the shared ESP timer service and waits at most 10 ms for its client mutex.
+The WiFi recovery worker reconciles cached connection flags with actual AP
+association and the network interface IP once per pass. These remove code
+paths that can obstruct recovery; they do not prove a historical outage cause.
+
+`/api/diagnostics.runtime` reports progress of the source supervisor, USB host,
+USB receive worker, WiFi recovery, HB keepalive, ESP event loop and TCP/IP task.
+Nonblocking probes check the latter two once per second. Five seconds without
+progress is a stall, except WiFi recovery (15 s); a USB TX call exceeding 2 s
+is also flagged. OTA suppresses these alarms with a 5 s grace period afterwards.
+The board reports red code 5 for a detected stall; its name appears in the API.
+
+Runtime metrics include free/minimum/largest internal heap block, WiFi RSSI,
+RX queue high water mark and dropped bytes, USB TX duration/result/owner,
+keepalive lock skips and corrected WiFi states. Four rolling samples at 30 s
+intervals and a separate latest fault snapshot are included. A detected fault
+requests an NVS checkpoint, subject to the existing 10 s write limit. Normal
+runtime checkpoints occur every 10 minutes. The latest saved samples and fault
+survive a power loss. A sudden power loss or total CPU lockup can still prevent
+a final write; saved uptime is explicitly a checkpoint. No automatic runtime
+reboot is added. LED visibility testing is pending on the physical board.

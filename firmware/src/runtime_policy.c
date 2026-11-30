@@ -48,3 +48,15 @@ const char *rf_led_name(rf_led_state_t s)
     static const char *names[]={"boot","wifi_wait","usb_wait","ccu_wait","ready","ota","error"};
     return (unsigned)s<sizeof(names)/sizeof(names[0])?names[s]:"unknown";
 }
+
+unsigned rf_runtime_stalled(const bool expected[RT_TASK_COUNT],const uint32_t ages[RT_TASK_COUNT],bool tx,uint32_t tx_ms,bool suspended)
+{
+    if(suspended)return 0;
+    // Prefer lower-level stalled services when several dependent tasks stall.
+    static const runtime_task_t order[]={RT_EVENT_LOOP,RT_TCPIP,RT_USB_RX,RT_USB_HOST,RT_HB_KEEPALIVE,RT_WIFI,RT_SUPERVISOR};
+    for(unsigned i=0;i<RT_TASK_COUNT;i++){
+        unsigned task=order[i],limit=task==RT_WIFI?15000:5000;
+        if(expected[task] && ages[task]>=limit)return task+1;
+    }
+    return tx && tx_ms>2000?RT_TASK_COUNT+1:0;
+}

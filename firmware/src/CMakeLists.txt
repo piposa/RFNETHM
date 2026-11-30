@@ -1,6 +1,7 @@
 set(RFNETHM_SOURCES
     "main.c"
     "runtime_policy.c"
+    "runtime_monitor.c"
     "diagnostics.c"
     "diag_journal.c"
     "hmu_frame.c"

@@ -6,9 +6,9 @@
 
 #define FW_VERSION_MAJOR  0
 #define FW_VERSION_MINOR  19
-#define FW_VERSION_BUILD  6
+#define FW_VERSION_BUILD  7
 
-#define FW_VERSION_STRING "0.19.6"
-#define FW_BUILD_DATE     "2026-11-30 17:30:09"
+#define FW_VERSION_STRING "0.19.7"
+#define FW_BUILD_DATE     "2026-11-30 17:49:11"
 
 #endif // VERSION_H

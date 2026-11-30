@@ -33,5 +33,17 @@ int main(void)
     h.radio_timeout_age_ms=60001;assert(rf_health_decide(&h).state==RF_LED_READY);
     h.ota=true;assert(rf_health_decide(&h).state==RF_LED_OTA);
     rf_led_pixel((rf_led_status_t){RF_LED_ERROR,3},2500,rgb);assert(rgb[0]==0);
+    bool watched[RT_TASK_COUNT]={0};uint32_t ages[RT_TASK_COUNT]={0};
+    watched[RT_SUPERVISOR]=watched[RT_TCPIP]=true;
+    assert(rf_runtime_stalled(watched,ages,false,0,false)==0);
+    ages[RT_SUPERVISOR]=6000;ages[RT_TCPIP]=6000;
+    assert(rf_runtime_stalled(watched,ages,false,0,false)==RT_TCPIP+1);
+    assert(rf_runtime_stalled(watched,ages,false,0,true)==0);
+    ages[RT_SUPERVISOR]=ages[RT_TCPIP]=0;
+    assert(rf_runtime_stalled(watched,ages,true,500,false)==0);
+    assert(rf_runtime_stalled(watched,ages,true,2001,false)==RT_TASK_COUNT+1);
+    watched[RT_WIFI]=true;ages[RT_WIFI]=14999;
+    assert(rf_runtime_stalled(watched,ages,false,0,false)==0);
+    ages[RT_WIFI]=15000;assert(rf_runtime_stalled(watched,ages,false,0,false)==RT_WIFI+1);
     puts("PASS: startup/provisioning ordering, stalled DHCP, recovery without disconnect event, AP fallback, LED priorities and heartbeat");
 }

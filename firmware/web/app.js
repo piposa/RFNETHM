@@ -667,6 +667,18 @@ async function pollDiagnostics() {
     $("diag-wifi").textContent = d.wifi_disconnects + " · letzter Grund " + c.wifi_reason;
     $("diag-usb").textContent = d.usb_failures;
     $("diag-storage").textContent = d.storage_error ? "Fehler " + d.storage_error : "OK";
+    if(d.runtime) {
+      const t=d.runtime;
+      $("diag-runtime").textContent=t.stalled_task ? "Steht: " + t.stalled_task : "Lebenszeichen vorhanden";
+      $("diag-rssi").textContent=t.wifi_rssi + " dBm · " + t.wifi_state_reconciliations + " Statuskorrekturen";
+      $("diag-queue").textContent="Maximum " + t.rx_queue_highwater + "/8 · verworfen " + t.rx_dropped_bytes + " B";
+      $("diag-tx").textContent=(t.usb_tx_active ? "Aktiv seit " + t.usb_tx_active_ms + " ms" : "Letztes " + t.usb_tx_last_ms + " ms") + " · Fehler " + t.usb_tx_errors + " · " + t.usb_tx_owner;
+      $("diag-memory").textContent=fmtBytes(t.heap_free) + " / " + fmtBytes(t.heap_min) + " / " + fmtBytes(t.heap_largest);
+      const lines=t.tasks.filter(x=>x.watched).map(x=>x.name + ": " + x.age_ms + " ms seit Lebenszeichen");
+      if(t.last_fault) lines.push("Letzter gespeicherter Laufzeitfehler: Boot #" + t.last_fault.boot + " bei " + t.last_fault.uptime_s + " s · " + (t.last_fault.stalled_task || "USB/Heap") + " · Heap " + fmtBytes(t.last_fault.heap_free));
+      for(const x of t.runtime_samples) lines.push("Boot #" + x.boot + " · " + x.uptime_s + " s · Heap " + fmtBytes(x.heap_free) + " · " + (x.stalled_task || "kein Stillstand"));
+      $("diag-runtime-history").textContent=lines.join("\n");
+    }
     $("diag-history").textContent = d.previous_boots.map(b => "#" + b.boot + " · " + b.reset_reason_name + " · " + b.phase + " · " + (errors[b.last_error] || b.last_error) + " · letzter gespeicherter Stand " + b.uptime_checkpoint_s + " s").join("\n") || "Noch kein vorheriger Start gespeichert";
   } catch (e) { $("diag-led").textContent = "Diagnose nicht erreichbar"; }
   finally { clearTimeout(timer); diagnosticsBusy = false; }

@@ -22,6 +22,8 @@
 #include "source_usb.h"
 #include "bridge.h"
 #include "diagnostics.h"
+#include "runtime_monitor.h"
+#include <stdatomic.h>
 #include "hmu_frame.h"
 
 #include <stdio.h>
@@ -82,7 +84,10 @@ typedef struct {
     char         tag[32];
 } boot_event_t;
 
+typedef struct { uint32_t generation; uint16_t len; uint8_t data[256]; } usb_rx_chunk_t;
 static struct {
+    QueueHandle_t             rx_q;
+    atomic_uint               generation;
     source_t                  source;
     cdc_acm_dev_hdl_t         cdc;            // current handle, NULL if disconnected
     SemaphoreHandle_t         disconnect_sem;
@@ -190,22 +195,36 @@ static void usb_frame_cb(void *ctx, uint8_t dst, uint8_t cnt,
 
 // ───── cdc_acm-Callbacks ────────────────────────────────────────────────
 
-static bool cdc_data_cb(const uint8_t *data, size_t len, void *arg)
+// USB-CDC callbacks must return promptly: no logging or networking here.
+static bool cdc_data_cb(const uint8_t *data,size_t len,void *arg)
 {
     (void)arg;
-    ESP_LOGD(TAG, "RX %u bytes (raw, on-wire):", (unsigned)len);
-    ESP_LOG_BUFFER_HEXDUMP(TAG, data, len, ESP_LOG_DEBUG);
-
-    // Always feed the boot-probe decoder.
-    hmu_decoder_feed(&S.decoder, data, len);
-
-    // Once the boot probe has finished, fanout to bridge sinks.
-    // (Vor boot_done bleiben die Bytes „nur" in der Decoder-Welt — die
-    // Sinks sehen Stick-Verkehr erst wenn der App-Mode bestätigt ist.)
-    if (S.boot_done && S.source.rx_sink) {
-        S.source.rx_sink(S.source.rx_sink_ctx, data, len);
+    usb_rx_chunk_t item;item.generation=atomic_load(&S.generation);
+    while(len){
+        size_t n=len<sizeof(item.data)?len:sizeof(item.data);item.len=(uint16_t)n;memcpy(item.data,data,n);
+        if(xQueueSend(S.rx_q,&item,0)!=pdTRUE){
+            runtime_monitor_rx_queue(uxQueueMessagesWaiting(S.rx_q),(unsigned)len);
+            diagnostics_fault(1,ESP_ERR_NO_MEM);xSemaphoreGive(S.disconnect_sem);return true;
+        }
+        runtime_monitor_rx_queue(uxQueueMessagesWaiting(S.rx_q),0);data+=n;len-=n;
     }
     return true;
+}
+static void usb_receive_task(void *arg)
+{
+    (void)arg;usb_rx_chunk_t item;unsigned generation=UINT32_MAX;
+    runtime_monitor_watch(RT_USB_RX);hmu_decoder_init(&S.decoder,usb_frame_cb,NULL);
+    while(true){
+        if(xQueueReceive(S.rx_q,&item,pdMS_TO_TICKS(250))==pdTRUE){
+            unsigned current=atomic_load(&S.generation);
+            if(item.generation==current){
+                if(generation!=current){generation=current;hmu_decoder_init(&S.decoder,usb_frame_cb,NULL);}
+                hmu_decoder_feed(&S.decoder,item.data,item.len);
+                if(S.boot_done && S.source.rx_sink)S.source.rx_sink(S.source.rx_sink_ctx,item.data,item.len);
+            }
+        }
+        runtime_monitor_progress(RT_USB_RX);
+    }
 }
 
 static void cdc_event_cb(const cdc_acm_host_dev_event_data_t *event, void *user_ctx)
@@ -339,6 +358,13 @@ static esp_err_t cp210x_init(cdc_acm_dev_hdl_t cdc)
 
 // ───── Boot-Probe (IDENTIFY → CHANGE_APP if BL → verify IDENTIFY) ──────
 
+static esp_err_t transmit_usb(cdc_acm_dev_hdl_t cdc,const uint8_t *data,size_t len)
+{
+    runtime_monitor_usb_tx_begin();
+    esp_err_t err=cdc_acm_host_data_tx_blocking(cdc,data,len,500);
+    runtime_monitor_usb_tx_end(err);return err;
+}
+
 static esp_err_t encode_and_send(uint8_t dst, uint8_t cnt,
                                  const uint8_t *payload, size_t payload_len,
                                  const char *label)
@@ -356,7 +382,7 @@ static esp_err_t encode_and_send(uint8_t dst, uint8_t cnt,
     cdc_acm_dev_hdl_t cdc = S.cdc;
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (cdc) {
-        err = cdc_acm_host_data_tx_blocking(cdc, out, (size_t)n, 500 /* timeout_ms */);
+        err = transmit_usb(cdc, out, (size_t)n);
     }
     xSemaphoreGive(S.tx_mtx);
     if (err != ESP_OK) {
@@ -464,7 +490,7 @@ static void stick_task(void *arg)
     (void)arg;
     while (true) {
         while (xSemaphoreTake(S.disconnect_sem,0)==pdTRUE) { }
-        hmu_decoder_init(&S.decoder,usb_frame_cb,NULL);
+        atomic_fetch_add(&S.generation,1);
         diagnostics_usb(DIAG_USB_STARTING);
         cdc_acm_dev_hdl_t cdc=NULL;
         const cdc_acm_host_device_config_t cfg={.connection_timeout_ms=5000,
@@ -515,8 +541,7 @@ static esp_err_t op_tx(source_t *src, const uint8_t *data, size_t len)
     cdc_acm_dev_hdl_t cdc = S.cdc;
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (cdc) {
-        err = cdc_acm_host_data_tx_blocking(cdc, (uint8_t *)data, len,
-                                            500 /* timeout_ms */);
+        err = transmit_usb(cdc, data, len);
     }
     xSemaphoreGive(S.tx_mtx);
     return err;
@@ -602,7 +627,11 @@ source_t *source_usb_init(void)
     memset(&S,0,sizeof(S));
     S.disconnect_sem=xSemaphoreCreateBinary();S.boot_q=xQueueCreate(8,sizeof(boot_event_t));S.tx_mtx=xSemaphoreCreateMutex();
     S.source.ops=&s_usb_ops;S.source.short_id="usb";
-    if(!S.disconnect_sem || !S.boot_q || !S.tx_mtx) {
+    atomic_init(&S.generation,0);S.rx_q=xQueueCreate(8,sizeof(usb_rx_chunk_t));
+    if(!S.disconnect_sem || !S.boot_q || !S.tx_mtx || !S.rx_q) {
+        diagnostics_fault(1,ESP_ERR_NO_MEM);diagnostics_usb(DIAG_USB_FAILED);return &S.source;
+    }
+    if(xTaskCreate(usb_receive_task,"usb_receive",6144,NULL,5,NULL)!=pdPASS){
         diagnostics_fault(1,ESP_ERR_NO_MEM);diagnostics_usb(DIAG_USB_FAILED);return &S.source;
     }
     vbus_init();diagnostics_usb(DIAG_USB_STARTING);

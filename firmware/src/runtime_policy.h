@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+typedef enum { RT_SUPERVISOR, RT_USB_HOST, RT_USB_RX, RT_WIFI, RT_HB_KEEPALIVE, RT_EVENT_LOOP, RT_TCPIP, RT_TASK_COUNT } runtime_task_t;
+unsigned rf_runtime_stalled(const bool expected[RT_TASK_COUNT], const uint32_t ages[RT_TASK_COUNT], bool tx_active, uint32_t tx_age_ms, bool suspended);
 typedef enum { RF_NET_IDLE, RF_NET_CONNECT, RF_NET_ABORT_CONNECT, RF_NET_START_AP } rf_net_action_t;
 typedef struct {
     bool started, credentials, external_control, connected, connecting, ap_active;
