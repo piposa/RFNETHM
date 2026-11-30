@@ -90,6 +90,9 @@ unsigned runtime_monitor_tick(bool ota){
     bool memory_due=ms-S.last_memory>=1000;
     if(memory_due){S.last_memory=ms;free=esp_get_free_heap_size();min=esp_get_minimum_free_heap_size();largest=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);}
     portENTER_CRITICAL(&s_mux);
+    // Probe callbacks may have advanced a heartbeat after the initial timestamp.
+    // Sample the clock under the same lock to avoid unsigned age underflow.
+    ms=clock_ms();
     unsigned stalled=0;
     for(unsigned i=0;i<RT_TASK_COUNT;i++){
         S.live.age_ms[i]=S.expected[i]?ms-(S.seen[i]?S.beat[i]:S.registered[i]):0;
