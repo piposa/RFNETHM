@@ -86,6 +86,25 @@
     </div>
   </div>
 
+  <div class="card" id="card-diagnostics">
+    <div class="card-header">Start- und Fehlerdiagnose</div>
+    <div class="card-body">
+      <div class="rf-grid">
+        <div><b>Board-LED</b><span id="diag-led">…</span></div>
+        <div><b>Boot / Reset</b><span id="diag-boot">…</span></div>
+        <div><b>Bootphase</b><span id="diag-phase">…</span></div>
+        <div><b>Letzter Fehler</b><span id="diag-error">…</span></div>
+        <div><b>WLAN-Abbrüche</b><span id="diag-wifi">…</span></div>
+        <div><b>USB-Fehler</b><span id="diag-usb">…</span></div>
+        <div><b>Diagnosespeicher</b><span id="diag-storage">…</span></div>
+      </div>
+      <details><summary>Vorherige Starts</summary><div class="diag-history" id="diag-history">…</div></details>
+      <button class="btn-link" id="btn-diag-refresh" type="button">Aktualisieren</button>
+      <a class="btn-link" href="/api/diagnostics" target="_blank" rel="noopener">Diagnosedaten</a>
+      <small>Grün bestätigt WLAN, Funkinterface und CCU-Verbindung; die Erreichbarkeit einzelner Funkgeräte wird damit nicht geprüft.</small>
+    </div>
+  </div>
+
   <!-- ============== Stats-Kacheln ============== -->
   <div class="grid stats-grid">
 

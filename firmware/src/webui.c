@@ -5,6 +5,7 @@
 #include "bridge.h"
 #include "net.h"
 #include "source_usb.h"
+#include "diagnostics.h"
 #include "source_uart.h"
 #include "sink_tcp.h"
 #include "sink_hbrfeth.h"
@@ -830,7 +831,7 @@ static esp_err_t h_reboot(httpd_req_t *req)
 //   fetch('/api/ota', {method:'POST', body: file})
 // We stream into the next OTA-partition and on success ask for reboot.
 
-static esp_err_t h_ota(httpd_req_t *req)
+static esp_err_t h_ota_impl(httpd_req_t *req)
 {
     if (require_auth_or_401(req) != ESP_OK) return ESP_FAIL;
 
@@ -959,6 +960,22 @@ static esp_err_t h_ota(httpd_req_t *req)
     httpd_resp_send(req, j, n);
     xTaskCreate(delayed_reboot_task, "reboot-ota", 2048, NULL, 5, NULL);
     return ESP_OK;
+}
+
+static esp_err_t h_ota(httpd_req_t *req)
+{
+    diagnostics_ota(true);
+    esp_err_t result=h_ota_impl(req);
+    diagnostics_ota(false);
+    return result;
+}
+
+static esp_err_t h_diagnostics(httpd_req_t *req)
+{
+    char *json=diagnostics_json();
+    if(!json){httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"diagnostics allocation failed");return ESP_FAIL;}
+    httpd_resp_set_type(req,"application/json");httpd_resp_set_hdr(req,"Cache-Control","no-store");
+    esp_err_t result=httpd_resp_sendstr(req,json);free(json);return result;
 }
 
 // ───── /api/tasks — Stack-HWM-Übersicht für Dauerlauf-Diagnose ──────────
@@ -1151,6 +1168,7 @@ esp_err_t webui_init(uint16_t port)
     u = (httpd_uri_t){ .uri = "/api/reboot",               .method = HTTP_POST, .handler = h_reboot     }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/ota",                  .method = HTTP_POST, .handler = h_ota        }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/tasks",                .method = HTTP_GET,    .handler = h_tasks            }; httpd_register_uri_handler(s_http, &u);
+    u = (httpd_uri_t){ .uri = "/api/diagnostics", .method = HTTP_GET, .handler = h_diagnostics }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/usb/control-lines", .method = HTTP_POST, .handler = h_usb_control_lines }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/usb/init-diagnostics", .method = HTTP_GET, .handler = h_usb_init_diagnostics }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/coredump",             .method = HTTP_GET,    .handler = h_coredump_get     }; httpd_register_uri_handler(s_http, &u);

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef RFNETHM_RUNTIME_POLICY_H
+#define RFNETHM_RUNTIME_POLICY_H
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef enum { RF_NET_IDLE, RF_NET_CONNECT, RF_NET_ABORT_CONNECT, RF_NET_START_AP } rf_net_action_t;
+typedef struct {
+    bool started, credentials, external_control, connected, connecting, ap_active;
+    unsigned attempts;
+    uint32_t offline_ms, attempt_ms;
+} rf_net_input_t;
+rf_net_action_t rf_net_decide(const rf_net_input_t *s);
+
+typedef enum { RF_LED_BOOT, RF_LED_WIFI, RF_LED_USB, RF_LED_CCU, RF_LED_READY, RF_LED_OTA, RF_LED_ERROR } rf_led_state_t;
+typedef struct {
+    bool running, ota, wifi, radio_ready, usb_failed, usb_probing, hb, hb_seen, supervisor_seen;
+    unsigned radio_timeouts;
+    uint32_t boot_ms, phase_ms, offline_ms, usb_stage_ms, hb_age_ms, supervisor_age_ms, radio_timeout_age_ms;
+} rf_health_input_t;
+typedef struct { rf_led_state_t state; unsigned error; } rf_led_status_t;
+rf_led_status_t rf_health_decide(const rf_health_input_t *s);
+void rf_led_pixel(rf_led_status_t status, uint32_t ms, uint8_t rgb[3]);
+const char *rf_led_name(rf_led_state_t state);
+#endif

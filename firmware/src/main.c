@@ -42,6 +42,7 @@
 #include "sink_hmuartlgw_legacy.h"
 #include "hm_led.h"
 #include "log_buffer.h"
+#include "diagnostics.h"
 #include "webui.h"
 #include "mdns_glue.h"
 
@@ -87,6 +88,9 @@ static void source_supervisor_task(void *arg)
         // attach mal fehlschlägt oder eine andere Stelle die Bridge
         // umschaltet).
         source_t *cur = bridge_get_source();
+        sink_hbrfeth_stats_t hb; sink_hbrfeth_get_stats(&hb);
+        diagnostics_runtime_progress(net_is_connected(), source_ready(cur), hb.started_clients>0);
+
 
         // Flash-Lock-Schutz: wenn UART mid-flash, einfach nichts machen.
         if (source_uart_is_flash_locked()) {
@@ -179,6 +183,7 @@ void app_main(void)
     // Log-Tee VOR allem anderen — sonst geht der Banner an UART, aber
     // nicht in den Ring, und /api/log liefert ein leeres Ergebnis.
     log_buffer_init();
+    diagnostics_init();
 
     printf("\n");
     printf("=================================================\n");
@@ -192,38 +197,19 @@ void app_main(void)
     // Die Sinks setzen sie bei CONNECT/StartConn, die CCU per HB-RF-ETH Typ 3.
     hm_led_init();
 
-    // ───── Dual-Source-Init (v0.15) ─────
-    //
-    // Beide Sources werden initialisiert.  Policy:
-    //   • UART-Modul wird bei Boot geprobt — bei Erfolg sofort als
-    //     Source attached (Always-On-Fallback).
-    //   • USB-Stick wird parallel hochgefahren (USB-Host-Stack ist
-    //     ein eigener Task).  Sobald der HmIP-RFUSB-Stick im App-Mode
-    //     ist, übernimmt er die Bridge per Hot-Swap (USB hat Priorität).
-    //   • Wird der Stick im Betrieb gezogen → Supervisor-Task swapt
-    //     zurück auf UART (sofern dort noch ein Modul ready ist).
-    //
-    // bridge_attach_source() ist swap-fähig (siehe bridge.c).
-    s_src_uart = source_uart_init();
-#if CONFIG_IDF_TARGET_ESP32P4
-    s_src_usb  = NULL;
-#else
-    s_src_usb  = source_usb_init();
-#endif
-    if (source_ready(s_src_uart)) {
-        bridge_attach_source(s_src_uart);   // typisch noch nicht ready hier
-    }
-
     bridge_attach_sink(sink_debug_get(), "debug");
 
     // Net-Infra immer, STA nur mit Creds.  Auch ohne Creds: ESP_OK.
-    net_init();
+    diagnostics_phase(DIAG_NETWORK);
+    esp_err_t network_result=net_init();
+    if(network_result!=ESP_OK)diagnostics_fault(2,network_result);
 
     // Improv-Serial-Window — armed 120 s, lauscht auf UART0/CH343P.
 #if !CONFIG_IDF_TARGET_ESP32P4
     improv_init();
 #endif
 
+    diagnostics_phase(DIAG_SERVICES);
     // Sinks starten — binden erst wenn der STA-Stack eine IP hat,
     // funktionieren also auch wenn Improv die WiFi gerade erst hochzieht.
     // short_id-Strings sind Pflicht-Identifier für TX-Lock + WebUI-Radios.
@@ -250,6 +236,14 @@ void app_main(void)
     // provisionieren muss.
     mdns_glue_init();
 
+    // USB enumeration cannot block WiFi and HTTP initialization.
+    diagnostics_phase(DIAG_RADIO);
+    s_src_uart=source_uart_init();
+#if CONFIG_IDF_TARGET_ESP32P4
+    s_src_usb=NULL;
+#else
+    s_src_usb=source_usb_init();
+#endif
     // Source-Supervisor — pollt Source-Ready-Status, swapt Bridge wenn nötig.
     xTaskCreate(source_supervisor_task, "src-sup", 3072, NULL, 4, NULL);
 
@@ -259,7 +253,7 @@ void app_main(void)
     // sichtbar.
     {
         esp_reset_reason_t rr = esp_reset_reason();
-        ESP_LOGW(TAG, "boot: reset_reason=%d (1=POWERON 3=SW 4=PANIC 5=INT_WDT 6=TASK_WDT 8=BROWNOUT)",
+        ESP_LOGW(TAG, "boot: reset_reason=%d (1=POWERON 3=SW 4=PANIC 5=INT_WDT 6=TASK_WDT 9=BROWNOUT)",
                  (int)rr);
         if (esp_core_dump_image_check() == ESP_OK) {
             size_t addr = 0, size = 0;
@@ -269,6 +263,7 @@ void app_main(void)
         }
     }
 
+    diagnostics_phase(DIAG_RUNNING);
     ESP_LOGI(TAG, "ready — RF-Source-Auswahl: USB-Priorität, UART-Fallback");
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(60000));

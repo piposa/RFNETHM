@@ -794,3 +794,6 @@ button:disabled {
 .led-dot.b.on { background: #3b82f6; border-color: #3b82f6; box-shadow: 0 0 6px #3b82f6; }
 .led-dots.led-disabled { opacity: .35; cursor: default; }
 .led-src { color: var(--muted); font-weight: 400; font-size: 0.75rem; }
+
+.diag-history { white-space: pre-line; font-family: monospace; margin: .75rem 0; overflow-wrap: anywhere; }
+#card-diagnostics { margin-bottom: 1rem; }

@@ -1,5 +1,8 @@
 set(RFNETHM_SOURCES
     "main.c"
+    "runtime_policy.c"
+    "diagnostics.c"
+    "diag_journal.c"
     "hmu_frame.c"
     "carrier_override.c"
     "bridge.c"
@@ -24,7 +27,7 @@ if(IDF_TARGET STREQUAL "esp32p4")
     endif()
 else()
     list(APPEND RFNETHM_SOURCES "source_usb.c" "net.c" "improv_glue.cpp")
-    set(RFNETHM_REQUIRES usb driver usb_host_cdc_acm nvs_flash esp_wifi esp_event esp_netif lwip
+    set(RFNETHM_REQUIRES esp_driver_rmt usb driver usb_host_cdc_acm nvs_flash esp_wifi esp_event esp_netif lwip
                          esp_http_server esp_http_client esp-tls app_update esp_app_format espcoredump
                          esp_timer json improv_wifi_busware mdns spi_flash)
 endif()

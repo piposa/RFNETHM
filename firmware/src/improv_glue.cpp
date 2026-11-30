@@ -13,9 +13,9 @@
 //   - onConnected → net_persist_creds() (Atomar, kein Reboot — die
 //     Lib's tryConnect hat den STA bereits hochgezogen, persisting nur
 //     für den nächsten Boot).
-//   - net_set_external_control(true) ist während des Windows aktiv,
-//     damit unser eigener STA_DISCONNECTED-Handler nicht in die
-//     re-provision-Sequenz reinpfuscht.
+//   - Das Fenster blockiert keine normale WLAN-Verbindung. Nur ein
+//     wirklicher Scan oder Verbindungs-RPC übernimmt vorübergehend die
+//     Kontrolle, danach läuft die normale Wiederverbindung weiter.
 //
 // Stick-Console: das v0.9-Banner und alle ESP_LOG_* gehen weiterhin
 // via printf auf UART0 raus.  Die Lib parst nur eingehende Bytes mit
@@ -45,6 +45,30 @@ static const char *TAG = "improv";
 namespace ipw = improv_wifi_busware;
 
 namespace {
+
+// Keep the serial window passive. Acquire networking only for real RPC work.
+class ManagedWiFiBackend final : public ipw::EspIdfWiFiBackend {
+public:
+    bool tryConnect(const char *ssid, const char *password) override {
+        net_set_external_control(true);
+        bool ok=ipw::EspIdfWiFiBackend::tryConnect(ssid,password);
+        net_set_external_control(false);
+        return ok;
+    }
+    void startScan() override {
+        net_set_external_control(true);
+        ipw::EspIdfWiFiBackend::startScan();
+    }
+    int scanResult() override {
+        int result=ipw::EspIdfWiFiBackend::scanResult();
+        if(result!=ipw::WiFiBackend::kScanRunning)net_set_external_control(false);
+        return result;
+    }
+    void clearScan() override {
+        ipw::EspIdfWiFiBackend::clearScan();
+        net_set_external_control(false);
+    }
+};
 
 constexpr uart_port_t UART_NUM         = UART_NUM_0;
 constexpr int         UART_RX_BUF      = 512;
@@ -178,7 +202,7 @@ extern "C" esp_err_t improv_init(void)
     }
 
     // Lib-Backend + Instanz statisch — Lebensdauer = Programm.
-    static ipw::EspIdfWiFiBackend s_be;
+    static ManagedWiFiBackend s_be;
     s_backend = &s_be;
 
     s_idle_ms = net_has_creds() ? IDLE_MS_HASCREDS : IDLE_MS_FRESH;
@@ -201,10 +225,7 @@ extern "C" esp_err_t improv_init(void)
     static ipw::ImprovWiFi s_improv_inst{c};
     s_inst = &s_improv_inst;
 
-    // Solange das Window armed ist, nehmen wir net.c den Auto-Reconnect
-    // weg — sonst kollidieren wir mit Lib's tryConnect/disconnect-
-    // Sequenz.
-    net_set_external_control(true);
+    // Opening the serial window does not suppress normal network startup.
 
     BaseType_t r = xTaskCreate(&improv_task, "improv", 4096, nullptr, 4, nullptr);
     if (r != pdPASS) {

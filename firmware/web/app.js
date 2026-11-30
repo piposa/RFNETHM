@@ -646,3 +646,31 @@ if (window.matchMedia) {
     });
   }
 }
+
+// Persistent boot evidence is fetched separately, never piling up requests.
+let diagnosticsBusy = false;
+async function pollDiagnostics() {
+  if (diagnosticsBusy) return;
+  diagnosticsBusy = true;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  const ledNames = {boot:"Weiß: Start",wifi_wait:"Blau: WLAN fehlt",usb_wait:"Gelb: Funkinterface fehlt",ccu_wait:"Cyan: CCU fehlt",ready:"Grüner Herzschlag",ota:"Violett: Update",error:"Rot: Fehler"};
+  const errors = {none:"Keiner gespeichert",usb_error:"USB",wifi_timeout:"WLAN",ccu_lost:"CCU-Verbindung",radio_timeouts:"Funk-Sendetimeouts",progress_stalled:"Task/Startphase steht"};
+  try {
+    const r = await fetch("/api/diagnostics", {cache:"no-store",signal:controller.signal});
+    if (!r.ok) throw new Error("diagnostics " + r.status);
+    const d = await r.json(), c = d.current;
+    $("diag-led").textContent = (ledNames[d.led_state] || d.led_state) + (d.blink_code ? " · " + d.blink_code + "×" : "") + (d.board_led_ready ? "" : " · LED nicht verfügbar");
+    $("diag-boot").textContent = "#" + c.boot + " / " + c.reset_reason_name;
+    $("diag-phase").textContent = c.phase;
+    $("diag-error").textContent = (errors[c.last_error] || c.last_error) + (c.detail ? " (" + c.detail + ")" : "");
+    $("diag-wifi").textContent = d.wifi_disconnects + " · letzter Grund " + c.wifi_reason;
+    $("diag-usb").textContent = d.usb_failures;
+    $("diag-storage").textContent = d.storage_error ? "Fehler " + d.storage_error : "OK";
+    $("diag-history").textContent = d.previous_boots.map(b => "#" + b.boot + " · " + b.reset_reason_name + " · " + b.phase + " · " + (errors[b.last_error] || b.last_error) + " · letzter gespeicherter Stand " + b.uptime_checkpoint_s + " s").join("\n") || "Noch kein vorheriger Start gespeichert";
+  } catch (e) { $("diag-led").textContent = "Diagnose nicht erreichbar"; }
+  finally { clearTimeout(timer); diagnosticsBusy = false; }
+}
+$("btn-diag-refresh").addEventListener("click", pollDiagnostics);
+setTimeout(pollDiagnostics, 1500);
+setInterval(pollDiagnostics, 10000);

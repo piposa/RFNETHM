@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "net.h"
+#include "diagnostics.h"
+#include "runtime_policy.h"
+#include <stdatomic.h>
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_event.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
@@ -11,6 +15,7 @@
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
 #include <string.h>
@@ -40,18 +45,16 @@ static char               s_pass_buf[65];   // WPA2-PSK max 64 + NUL
 static char               s_ip_buf[16];
 static char               s_host_buf[24];   // "rfnethm-XXXX"
 static char               s_ap_ssid[33];    // "RFNetHM XXXX"
-static bool               s_connected;
-static bool               s_ap_active;
-static int                s_retry_count;
-static const int          MAX_RETRY = 8;
-static bool               s_external_control;   // v0.10: Improv-managed?
+static atomic_bool        s_connected;
+static atomic_bool        s_ap_active;
+static atomic_bool        s_external_control;   // v0.10: Improv-managed?
 
 static void captive_dns_task(void *arg);
-static void deferred_ap_fallback_task(void *arg);
 static void sta_recovery_task(void *arg);
 static TaskHandle_t       s_dns_task;
 static TaskHandle_t       s_sta_recov_task;
-static const uint32_t     STA_RECOVERY_PERIOD_MS = 60 * 1000;
+static atomic_bool s_sta_started, s_connecting, s_resume_requested;
+static SemaphoreHandle_t s_wifi_mux;
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
@@ -69,35 +72,32 @@ static void compute_names(void)
 static void event_cb(void* arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        // Improv-Backend macht selbst esp_wifi_start; in dem Fall hat es
-        // noch kein wifi_config gesetzt.  Wir connecten nur, wenn wir
-        // selbst Credentials haben (s_ssid_buf nicht leer) UND nicht
-        // unter Improv-Kontrolle stehen.
-        if (!s_external_control && s_ssid_buf[0] != '\0') {
-            esp_wifi_connect();
-        }
+        s_sta_started = true;
+        if (s_sta_recov_task) xTaskNotifyGive(s_sta_recov_task);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_STOP) {
+        s_sta_started = false; s_connected = false; s_connecting = false;
+        diagnostics_wifi(false, -1);
+        if (s_sta_recov_task) xTaskNotifyGive(s_sta_recov_task);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        s_connecting = true;
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        s_connected = false;
-        if (s_external_control) {
-            // Improv hat das Sagen — wir mischen uns nicht ein.
-            return;
-        }
-        if (s_retry_count < MAX_RETRY && s_ssid_buf[0] != '\0') {
-            s_retry_count++;
-            ESP_LOGW(TAG, "STA disconnected — retry %d/%d", s_retry_count, MAX_RETRY);
-            esp_wifi_connect();
-        } else if (s_ssid_buf[0] != '\0') {
-            xEventGroupSetBits(s_eg, BIT_FAIL);
-            ESP_LOGE(TAG, "STA gave up after %d retries — falling back to SoftAP", MAX_RETRY);
-            net_start_softap();
-        }
+        const wifi_event_sta_disconnected_t *ev = data;
+        s_connected = false; s_connecting = false;
+        diagnostics_wifi(false, ev ? ev->reason : 0);
+        ESP_LOGW(TAG, "STA disconnected reason=%d", ev ? ev->reason : 0);
+        if (s_sta_recov_task) xTaskNotifyGive(s_sta_recov_task);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        const ip_event_got_ip_t *ev = (const ip_event_got_ip_t *)data;
-        s_connected = true;
-        s_retry_count = 0;
+        const ip_event_got_ip_t *ev = data;
+        s_connected = true; s_connecting = false;
         snprintf(s_ip_buf, sizeof(s_ip_buf), IPSTR, IP2STR(&ev->ip_info.ip));
+        diagnostics_wifi(true, 0);
         ESP_LOGI(TAG, "STA got IP %s", s_ip_buf);
         if (s_eg) xEventGroupSetBits(s_eg, BIT_GOT_IP);
+        if (s_sta_recov_task) xTaskNotifyGive(s_sta_recov_task);
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        s_connected = false; s_connecting = false;
+        diagnostics_wifi(false, -2);
+        if (s_sta_recov_task) xTaskNotifyGive(s_sta_recov_task);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
         if (s_eg) xEventGroupSetBits(s_eg, BIT_SCAN_DONE);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
@@ -138,11 +138,11 @@ esp_err_t net_init(void)
 
     // NVS — used by WiFi-driver and by us for credential storage.
     esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
-    } else if (err != ESP_OK) {
-        ESP_ERROR_CHECK(err);
+    if (err != ESP_OK) {
+        // Preserve credentials and crash evidence; never erase NVS implicitly.
+        diagnostics_fault(2,err);
+        ESP_LOGE(TAG,"NVS initialization failed: %s",esp_err_to_name(err));
+        return err;
     }
 
     // Try to load creds (build-time or NVS).  If nothing → s_ssid_buf empty,
@@ -150,6 +150,8 @@ esp_err_t net_init(void)
     bool have_creds = (load_creds() == ESP_OK && s_ssid_buf[0] != '\0');
 
     s_eg = xEventGroupCreate();
+    s_wifi_mux = xSemaphoreCreateMutex();
+    if (!s_eg || !s_wifi_mux) return ESP_ERR_NO_MEM;
 
     // Infrastruktur IMMER hochfahren — Improv-Backend ist sonst gezwungen,
     // sich selbst um esp_netif/event-loop zu kümmern und das ergibt
@@ -163,7 +165,7 @@ esp_err_t net_init(void)
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_cb, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT,   IP_EVENT_STA_GOT_IP, &event_cb, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT,   ESP_EVENT_ANY_ID, &event_cb, NULL));
 
     compute_names();
     esp_netif_set_hostname(s_sta_netif, s_host_buf);
@@ -193,24 +195,14 @@ esp_err_t net_init(void)
         // immer noch keine Verbindung steht.
         ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
         ESP_ERROR_CHECK(esp_wifi_start());
-        ESP_LOGW(TAG, "no WiFi creds — STA idle, awaiting Improv (deferred AP fallback in 130 s)");
-        xTaskCreate(deferred_ap_fallback_task, "ap_fallback", 3072, NULL, 4, NULL);
-    }
-    return ESP_OK;
-}
+        ESP_LOGW(TAG, "no WiFi creds — STA idle, awaiting Improv (AP fallback after 130 s)");
 
-static void deferred_ap_fallback_task(void *arg)
-{
-    // Improv-Window ist 120 s — nach 130 s gucken, ob die Lib oder die
-    // WebUI in der Zwischenzeit Creds gesetzt + connected hat.  Wenn
-    // nicht: AP-Fallback hochziehen, damit der User über die Captive-
-    // SSID an die WebUI rankommt.
-    vTaskDelay(pdMS_TO_TICKS(130000));
-    if (!s_connected && !s_ap_active) {
-        ESP_LOGW(TAG, "deferred AP fallback fires — Improv produced no connection");
-        net_start_softap();
     }
-    vTaskDelete(NULL);
+    // No dependency on event delivery order or an Improv/SoftAP transition.
+    s_sta_started = true;
+    if (xTaskCreate(sta_recovery_task, "sta_recov", 4096, NULL, 4, &s_sta_recov_task) != pdPASS)
+        return ESP_ERR_NO_MEM;
+    return ESP_OK;
 }
 
 bool net_is_connected(void)        { return s_connected; }
@@ -267,8 +259,13 @@ esp_err_t net_clear_creds(void)
 
 void net_set_external_control(bool on)
 {
+    // Hand ownership over only around a real provisioning operation.
+    if (s_wifi_mux) xSemaphoreTake(s_wifi_mux, portMAX_DELAY);
     s_external_control = on;
-    ESP_LOGI(TAG, "external control %s", on ? "ON (Improv)" : "OFF");
+    if (!on) s_resume_requested = true;
+    if (s_wifi_mux) xSemaphoreGive(s_wifi_mux);
+    if (s_sta_recov_task) xTaskNotifyGive(s_sta_recov_task);
+    ESP_LOGI(TAG, "external control %s", on ? "ON (active Improv operation)" : "OFF");
 }
 
 bool net_has_creds(void)
@@ -318,13 +315,6 @@ esp_err_t net_start_softap(void)
     if (!s_dns_task) {
         xTaskCreate(captive_dns_task, "cap_dns", 3072, NULL, 4, &s_dns_task);
     }
-    // Hintergrund-STA-Recovery: periodischer esp_wifi_connect()-Versuch,
-    // damit wir nicht für immer im SoftAP-Fallback festhängen wenn der
-    // STA-AP nur kurz weg war (Reboot/Re-Auth/Channel-Change).
-    if (!s_sta_recov_task && s_ssid_buf[0] != '\0') {
-        xTaskCreate(sta_recovery_task, "sta_recov", 3072, NULL, 4,
-                    &s_sta_recov_task);
-    }
     return ESP_OK;
 }
 
@@ -334,16 +324,49 @@ esp_err_t net_start_softap(void)
 // erneuter Disconnect-Salve landen wir wieder hier nach STA_RECOVERY_PERIOD_MS).
 static void sta_recovery_task(void *arg)
 {
-    ESP_LOGI(TAG, "sta_recovery: armed (period=%us)",
-             (unsigned)(STA_RECOVERY_PERIOD_MS / 1000));
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(STA_RECOVERY_PERIOD_MS));
-        if (s_external_control) continue;
-        if (s_connected)        continue;
-        if (s_ssid_buf[0] == '\0') continue;
-        s_retry_count = 0;   // Budget für die nächste retry-Salve aus dem Event-Handler
-        ESP_LOGW(TAG, "sta_recovery: trying esp_wifi_connect() to '%s'", s_ssid_buf);
-        esp_wifi_connect();
+    (void)arg;
+    uint32_t last_online = (uint32_t)(esp_timer_get_time()/1000), last_attempt = last_online;
+    unsigned attempts = 0;
+    while (true) {
+        uint32_t ms = (uint32_t)(esp_timer_get_time()/1000);
+        if (s_connected) { last_online=ms; attempts=0; }
+        if (atomic_exchange(&s_resume_requested, false) && !s_connected) {
+            s_connecting=false; attempts=0; last_attempt=ms-5000;
+        }
+        rf_net_input_t input={.started=s_sta_started,.credentials=s_ssid_buf[0]!=0,
+            .external_control=s_external_control,.connected=s_connected,.connecting=s_connecting,
+            .ap_active=s_ap_active,.attempts=attempts,.offline_ms=ms-last_online,.attempt_ms=ms-last_attempt};
+        rf_net_action_t action=rf_net_decide(&input);
+        if (xSemaphoreTake(s_wifi_mux,pdMS_TO_TICKS(100))==pdTRUE) {
+            if (!s_external_control) {
+                // Events can arrive while the worker waits for ownership.
+                input.started=s_sta_started;input.external_control=s_external_control;
+                input.connected=s_connected;input.connecting=s_connecting;input.ap_active=s_ap_active;
+                action=rf_net_decide(&input);
+                esp_err_t err=ESP_OK;
+                if (action==RF_NET_START_AP) err=net_start_softap();
+                else if (action==RF_NET_ABORT_CONNECT) {
+                    ESP_LOGW(TAG,"connection/DHCP timed out; retrying");
+                    s_connecting=false; err=esp_wifi_disconnect();
+                    if(err==ESP_ERR_WIFI_NOT_CONNECT)err=ESP_OK;
+                } else if (action==RF_NET_CONNECT) {
+                    wifi_ap_record_t ap;
+                    if(esp_wifi_sta_get_ap_info(&ap)==ESP_OK) {
+                        s_connecting=true; last_attempt=ms;
+                    } else {
+                        last_attempt=ms; attempts++; s_connecting=true;
+                        err=esp_wifi_connect();
+                        if(err!=ESP_OK)s_connecting=false;
+                        ESP_LOGI(TAG,"STA connect attempt=%u result=%s",attempts,esp_err_to_name(err));
+                    }
+                } else if (!s_sta_started && ms-last_attempt>=5000) {
+                    last_attempt=ms;err=esp_wifi_start();if(err==ESP_OK)s_sta_started=true;
+                }
+                if(err!=ESP_OK){diagnostics_fault(2,err);ESP_LOGW(TAG,"WiFi recovery: %s",esp_err_to_name(err));}
+            }
+            xSemaphoreGive(s_wifi_mux);
+        }
+        ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(1000));
     }
 }
 

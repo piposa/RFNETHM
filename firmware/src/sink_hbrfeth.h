@@ -43,6 +43,7 @@ typedef struct {
     uint32_t carrier_replies_rewritten;
     uint16_t port;
     int      active_clients;
+    int      started_clients;
     uint32_t total_connects;
     uint32_t total_disconnects;
     uint32_t bad_crc;

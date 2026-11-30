@@ -47,9 +47,8 @@ const char *net_ssid(void);
 // Buffers werden in lokale Strings kopiert.
 esp_err_t net_persist_creds(const char *ssid, const char *psk);
 
-// Wenn true, unterdrückt der STA_DISCONNECTED-Handler den
-// `esp_wifi_connect()`-Auto-Reconnect.  Wird vom Improv-Glue benutzt,
-// damit unser net.c während Improv's tryConnect() nicht reinpfuscht.
+// Transfer WiFi ownership only during an active Improv connect/scan RPC.
+// Releasing ownership wakes the always-running reconnect supervisor.
 void net_set_external_control(bool on);
 
 // ── Captive-AP-Fallback (v0.12) ─────────────────────────────────────────

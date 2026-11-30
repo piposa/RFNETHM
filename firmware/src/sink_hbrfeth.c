@@ -590,6 +590,9 @@ void sink_hbrfeth_get_stats(sink_hbrfeth_stats_t *out)
     xSemaphoreTake(S.mtx, portMAX_DELAY);
     *out = S.stats;
     out->port = S.port;
+    out->started_clients=0;
+    for(int i=0;i<SINK_HBRFETH_MAX_CLIENTS;i++)
+        if(S.clients[i].connected && S.clients[i].started)out->started_clients++;
     out->carrier_override = RFNETHM_CARRIER_SENSE_OVERRIDE;
     out->carrier_events_rewritten = atomic_load(&s_carrier_filter.events_rewritten);
     out->carrier_replies_rewritten = atomic_load(&s_carrier_filter.replies_rewritten);

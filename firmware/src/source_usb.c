@@ -21,6 +21,7 @@
 
 #include "source_usb.h"
 #include "bridge.h"
+#include "diagnostics.h"
 #include "hmu_frame.h"
 
 #include <stdio.h>
@@ -99,10 +100,12 @@ static struct {
 
 static void vbus_init(void)
 {
-    if (VBUS_GPIO < 0) {
+    #if VBUS_GPIO < 0
+    {
         ESP_LOGI(TAG, "VBUS: passive 5V tie (no GPIO switch)");
         return;
     }
+    #else
     gpio_config_t cfg = {
         .pin_bit_mask = 1ULL << VBUS_GPIO,
         .mode         = GPIO_MODE_OUTPUT,
@@ -114,6 +117,7 @@ static void vbus_init(void)
     gpio_set_level(VBUS_GPIO, VBUS_ACTIVE_HIGH ? 1 : 0);
     ESP_LOGI(TAG, "VBUS: GPIO%d driven %s",
              (int)VBUS_GPIO, VBUS_ACTIVE_HIGH ? "HIGH" : "LOW");
+    #endif
 }
 
 static boot_class_t classify_tag(const char *tag)
@@ -146,10 +150,11 @@ static void usb_frame_cb(void *ctx, uint8_t dst, uint8_t cnt,
       : dst == HMU_DST_COMMON   ? "COMMON"
       : dst == HMU_DST_DUAL_ERR ? "DUAL_ERR"
       :                           "?";
-    ESP_LOGW(TAG, "FRAME OK  dst=0x%02X (%s)  cnt=0x%02X  payload[%u]:",
+    ESP_LOGD(TAG, "FRAME OK  dst=0x%02X (%s)  cnt=0x%02X  payload[%u]:",
              dst, dst_label, cnt, (unsigned)payload_len);
-    ESP_LOG_BUFFER_HEXDUMP(TAG, payload, payload_len, ESP_LOG_WARN);
+    ESP_LOG_BUFFER_HEXDUMP(TAG, payload, payload_len, ESP_LOG_DEBUG);
 
+    if (dst == HMU_DST_HMIP && payload_len == 2 && payload[0] == 0x06) diagnostics_radio_reply(payload[1]);
     if (dst == HMU_DST_DUAL_ERR) {
         post_boot_event(BOOT_TAG_DUAL_ERR, "(DUAL_ERR)");
         return;
@@ -209,6 +214,9 @@ static void cdc_event_cb(const cdc_acm_host_dev_event_data_t *event, void *user_
     switch (event->type) {
     case CDC_ACM_HOST_ERROR:
         ESP_LOGE(TAG, "stick error %d", event->data.error);
+        diagnostics_fault(1, event->data.error);
+        diagnostics_usb(DIAG_USB_FAILED);
+        if (S.disconnect_sem) xSemaphoreGive(S.disconnect_sem);
         break;
     case CDC_ACM_HOST_DEVICE_DISCONNECTED:
         ESP_LOGW(TAG, "stick disconnected");
@@ -274,6 +282,7 @@ void source_usb_get_init_diagnostics(char *out, size_t capacity)
 esp_err_t source_usb_set_control_lines(bool dtr, bool rts)
 {
 #if RFNETHM_USB_INIT_DIAGNOSTICS
+    if (!S.tx_mtx) return ESP_ERR_INVALID_STATE;
     if (xSemaphoreTake(S.tx_mtx, pdMS_TO_TICKS(500)) != pdTRUE) return ESP_ERR_TIMEOUT;
     cdc_acm_dev_hdl_t cdc = S.cdc;
     esp_err_t err = ESP_ERR_INVALID_STATE;
@@ -361,10 +370,21 @@ static bool wait_boot_event(boot_event_t *out, TickType_t to)
     return xQueueReceive(S.boot_q, out, to) == pdPASS;
 }
 
+// A noisy/common-error stream must not keep the boot probe in a drain loop.
+static void settle_boot_events(boot_event_t *selected)
+{
+    TickType_t start=xTaskGetTickCount();
+    boot_event_t extra;
+    while((TickType_t)(xTaskGetTickCount()-start)<pdMS_TO_TICKS(1000) &&
+          wait_boot_event(&extra,pdMS_TO_TICKS(200))) {
+        if(selected && (selected->klass==BOOT_TAG_UNKNOWN || selected->klass==BOOT_TAG_NONE)) *selected=extra;
+    }
+}
+
 static void drain_boot_q(void)
 {
     boot_event_t ev;
-    while (xQueueReceive(S.boot_q, &ev, 0) == pdPASS) { }
+    for(unsigned i=0;i<8;i++) if(xQueueReceive(S.boot_q,&ev,0)!=pdPASS)break;
 }
 
 static bool boot_to_app(uint8_t *cnt_io)
@@ -383,10 +403,7 @@ static bool boot_to_app(uint8_t *cnt_io)
         ESP_LOGE(TAG, "boot: stumm auf IDENTIFY (1)");
         return false;
     }
-    boot_event_t extra;
-    while (wait_boot_event(&extra, pdMS_TO_TICKS(200))) {
-        if (ev.klass == BOOT_TAG_UNKNOWN || ev.klass == BOOT_TAG_NONE) ev = extra;
-    }
+    settle_boot_events(&ev);
 
     if (ev.klass == BOOT_TAG_APP || ev.klass == BOOT_TAG_DUAL_ERR) {
         ESP_LOGW(TAG, "boot: bereits App ('%s')", ev.tag);
@@ -406,7 +423,7 @@ static bool boot_to_app(uint8_t *cnt_io)
             return false;
         }
         ESP_LOGW(TAG, "boot: Push bestätigt App: '%s'", ev.tag);
-        while (wait_boot_event(&extra, pdMS_TO_TICKS(200))) { }
+        settle_boot_events(NULL);
     } else {
         ESP_LOGE(TAG, "boot: unklassifiziert '%s'", ev.tag);
         return false;
@@ -426,7 +443,7 @@ static bool boot_to_app(uint8_t *cnt_io)
         return false;
     }
     ESP_LOGW(TAG, "boot: App-Mode verifiziert ('%s')", ev.tag);
-    while (wait_boot_event(&extra, pdMS_TO_TICKS(200))) { }
+    settle_boot_events(NULL);
 
     snprintf(S.app_tag, sizeof(S.app_tag), "%s", ev.tag);
     return true;
@@ -434,74 +451,56 @@ static bool boot_to_app(uint8_t *cnt_io)
 
 // ───── Stick-Task (open / init / probe / wait disconnect / repeat) ─────
 
+static void close_stick(cdc_acm_dev_hdl_t cdc)
+{
+    xSemaphoreTake(S.tx_mtx, portMAX_DELAY);
+    S.ready=false; S.boot_done=false; S.stick_connected=false; S.cdc=NULL;
+    xSemaphoreGive(S.tx_mtx);
+    cdc_acm_host_close(cdc);
+}
+
 static void stick_task(void *arg)
 {
     (void)arg;
-    while (1) {
-        cdc_acm_dev_hdl_t cdc = NULL;
-        const cdc_acm_host_device_config_t cfg = {
-            .connection_timeout_ms = 5000,
-            .out_buffer_size       = 256,
-            .in_buffer_size        = 256,
-            .event_cb              = cdc_event_cb,
-            .data_cb               = cdc_data_cb,
-            .user_arg              = NULL,
-        };
-
-        ESP_LOGI(TAG, "open %04X:%04X (vendor-specific) ...",
-                 HMIP_RFUSB_VID, HMIP_RFUSB_PID);
-        esp_err_t err = cdc_acm_host_open_vendor_specific(
-            HMIP_RFUSB_VID, HMIP_RFUSB_PID, 0, &cfg, &cdc);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "open failed: %s — retry in 2s", esp_err_to_name(err));
-            vTaskDelay(pdMS_TO_TICKS(2000));
-            continue;
+    while (true) {
+        while (xSemaphoreTake(S.disconnect_sem,0)==pdTRUE) { }
+        hmu_decoder_init(&S.decoder,usb_frame_cb,NULL);
+        diagnostics_usb(DIAG_USB_STARTING);
+        cdc_acm_dev_hdl_t cdc=NULL;
+        const cdc_acm_host_device_config_t cfg={.connection_timeout_ms=5000,
+            .out_buffer_size=256,.in_buffer_size=256,.event_cb=cdc_event_cb,.data_cb=cdc_data_cb};
+        esp_err_t err=cdc_acm_host_open_vendor_specific(HMIP_RFUSB_VID,HMIP_RFUSB_PID,0,&cfg,&cdc);
+        if(err!=ESP_OK) {
+            diagnostics_usb(DIAG_USB_MISSING);
+            ESP_LOGW(TAG,"USB open: %s; retry in 2 s",esp_err_to_name(err));
+            vTaskDelay(pdMS_TO_TICKS(2000));continue;
         }
-        S.cdc             = cdc;
-        S.stick_connected = true;
-        S.boot_done       = false;
-        S.app_tag[0]      = '\0';
-
-        ESP_LOGI(TAG, "open ok — running CP210x init:");
-        if (cp210x_init(cdc) != ESP_OK) {
-            ESP_LOGE(TAG, "init failed; closing");
-            S.cdc = NULL;
-            cdc_acm_host_close(cdc);
-            S.stick_connected = false;
-            vTaskDelay(pdMS_TO_TICKS(2000));
-            continue;
+        xSemaphoreTake(S.tx_mtx,portMAX_DELAY);
+        S.cdc=cdc;S.stick_connected=true;S.boot_done=false;S.ready=false;S.app_tag[0]=0;
+        xSemaphoreGive(S.tx_mtx);
+        err=cp210x_init(cdc);
+        if(err!=ESP_OK) {
+            diagnostics_fault(1,err);diagnostics_usb(DIAG_USB_FAILED);
+            close_stick(cdc);vTaskDelay(pdMS_TO_TICKS(2000));continue;
         }
-
-        hmu_decoder_init(&S.decoder, usb_frame_cb, NULL);
-        drain_boot_q();
-        vTaskDelay(pdMS_TO_TICKS(300));   // settle after PURGE
-
-        ESP_LOGI(TAG, "starting boot probe:");
-        uint8_t cnt = 0x01;
-        bool ok = boot_to_app(&cnt);
-        if (ok) {
-            S.boot_done = true;
-            S.ready     = true;
-            ESP_LOGW(TAG, "stick READY (%s) — cnt now 0x%02X", S.app_tag, cnt);
-        } else {
-            ESP_LOGE(TAG, "boot FAILED — open until disconnect for diagnosis");
+        diagnostics_usb(DIAG_USB_PROBING);
+        vTaskDelay(pdMS_TO_TICKS(300));
+        bool ok=false;uint8_t cnt=1;
+        for(unsigned attempt=0;attempt<3;attempt++) {
+            if(boot_to_app(&cnt)){ok=true;break;}
+            ESP_LOGW(TAG,"USB boot probe %u/3 failed",attempt+1);
+            if(xSemaphoreTake(S.disconnect_sem,0)==pdTRUE)break;
+            vTaskDelay(pdMS_TO_TICKS(1000));
         }
-
-        // Block until the stick disconnects.  RX continues to flow via
-        // cdc_data_cb → bridge fanout (boot_done==true).
-        xSemaphoreTake(S.disconnect_sem, portMAX_DELAY);
-
-        ESP_LOGI(TAG, "decoder stats — ok=%u crc_err=%u trunc=%u skip=%u",
-                 (unsigned)S.decoder.frames_ok,
-                 (unsigned)S.decoder.frames_crc_err,
-                 (unsigned)S.decoder.frames_truncated,
-                 (unsigned)S.decoder.bytes_skipped);
-        S.ready           = false;
-        S.boot_done       = false;
-        S.stick_connected = false;
-        S.cdc             = NULL;
-        cdc_acm_host_close(cdc);
-        ESP_LOGI(TAG, "closed; waiting for reconnect");
+        if(!ok) {
+            diagnostics_fault(1,ESP_ERR_TIMEOUT);diagnostics_usb(DIAG_USB_FAILED);
+            ESP_LOGE(TAG,"USB boot probe failed; closing and retrying automatically");
+            close_stick(cdc);vTaskDelay(pdMS_TO_TICKS(2000));continue;
+        }
+        S.boot_done=true;S.ready=true;diagnostics_usb(DIAG_USB_READY);
+        ESP_LOGI(TAG,"stick READY (%s)",S.app_tag);
+        xSemaphoreTake(S.disconnect_sem,portMAX_DELAY);
+        close_stick(cdc);diagnostics_usb(DIAG_USB_MISSING);
     }
 }
 
@@ -511,6 +510,7 @@ static esp_err_t op_tx(source_t *src, const uint8_t *data, size_t len)
 {
     (void)src;
     if (!data || !len) return ESP_ERR_INVALID_ARG;
+    if (!S.tx_mtx) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(S.tx_mtx, portMAX_DELAY);
     cdc_acm_dev_hdl_t cdc = S.cdc;
     esp_err_t err = ESP_ERR_INVALID_STATE;
@@ -562,8 +562,10 @@ static void usb_lib_task(void *arg)
 {
     (void)arg;
     while (1) {
-        uint32_t flags;
-        usb_host_lib_handle_events(portMAX_DELAY, &flags);
+        uint32_t flags=0;
+        esp_err_t err=usb_host_lib_handle_events(pdMS_TO_TICKS(250), &flags);
+        diagnostics_usb_daemon_progress();
+        if(err!=ESP_OK && err!=ESP_ERR_TIMEOUT){diagnostics_fault(1,err);vTaskDelay(pdMS_TO_TICKS(100));}
         if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) ESP_LOGI(TAG, "lib NO_CLIENTS");
         if (flags & USB_HOST_LIB_EVENT_FLAGS_ALL_FREE)   ESP_LOGI(TAG, "lib ALL_FREE");
     }
@@ -571,27 +573,42 @@ static void usb_lib_task(void *arg)
 
 // ───── Public init ──────────────────────────────────────────────────────
 
+static void usb_setup_task(void *arg)
+{
+    (void)arg;
+    const usb_host_config_t cfg={.skip_phy_setup=false,.intr_flags=ESP_INTR_FLAG_LEVEL1};
+    esp_err_t err;
+    while((err=usb_host_install(&cfg))!=ESP_OK) {
+        diagnostics_fault(1,err);diagnostics_usb(DIAG_USB_FAILED);
+        ESP_LOGE(TAG,"USB host install: %s; retry in 5 s",esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    if(xTaskCreate(usb_lib_task,"usb_lib",4096,NULL,5,NULL)!=pdPASS) {
+        diagnostics_fault(1,ESP_ERR_NO_MEM);diagnostics_usb(DIAG_USB_FAILED);vTaskDelete(NULL);return;
+    }
+    while((err=cdc_acm_host_install(NULL))!=ESP_OK) {
+        diagnostics_fault(1,err);diagnostics_usb(DIAG_USB_FAILED);
+        ESP_LOGE(TAG,"USB CDC install: %s; retry in 5 s",esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    if(xTaskCreate(stick_task,"stick",6144,NULL,4,NULL)!=pdPASS) {
+        diagnostics_fault(1,ESP_ERR_NO_MEM);diagnostics_usb(DIAG_USB_FAILED);
+    }
+    vTaskDelete(NULL);
+}
+
 source_t *source_usb_init(void)
 {
-    memset(&S, 0, sizeof(S));
-    S.disconnect_sem  = xSemaphoreCreateBinary();
-    S.boot_q          = xQueueCreate(8, sizeof(boot_event_t));
-    S.tx_mtx          = xSemaphoreCreateMutex();
-    S.source.ops      = &s_usb_ops;
-    S.source.short_id = "usb";
-
-    vbus_init();
-
-    const usb_host_config_t host_cfg = {
-        .skip_phy_setup = false,
-        .intr_flags     = ESP_INTR_FLAG_LEVEL1,
-    };
-    ESP_ERROR_CHECK(usb_host_install(&host_cfg));
-    xTaskCreate(usb_lib_task, "usb_lib", 4096, NULL, 5, NULL);
-
-    ESP_ERROR_CHECK(cdc_acm_host_install(NULL));
-    xTaskCreate(stick_task, "stick", 6144, NULL, 4, NULL);
-
+    memset(&S,0,sizeof(S));
+    S.disconnect_sem=xSemaphoreCreateBinary();S.boot_q=xQueueCreate(8,sizeof(boot_event_t));S.tx_mtx=xSemaphoreCreateMutex();
+    S.source.ops=&s_usb_ops;S.source.short_id="usb";
+    if(!S.disconnect_sem || !S.boot_q || !S.tx_mtx) {
+        diagnostics_fault(1,ESP_ERR_NO_MEM);diagnostics_usb(DIAG_USB_FAILED);return &S.source;
+    }
+    vbus_init();diagnostics_usb(DIAG_USB_STARTING);
+    if(xTaskCreate(usb_setup_task,"usb_setup",4096,NULL,4,NULL)!=pdPASS) {
+        diagnostics_fault(1,ESP_ERR_NO_MEM);diagnostics_usb(DIAG_USB_FAILED);
+    }
     return &S.source;
 }
 
