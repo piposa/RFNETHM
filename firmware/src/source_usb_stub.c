@@ -12,7 +12,7 @@ source_t *source_usb_init(void)
 
 void source_usb_get_stats(source_usb_stats_t *out)
 {
-    if (out) memset(out, 0, sizeof(*out));
+    if (out) { memset(out, 0, sizeof(*out)); out->carrier_sense_raw=-1; }
 }
 
 void source_usb_get_init_diagnostics(char *out, size_t capacity)

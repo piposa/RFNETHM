@@ -18,6 +18,7 @@ source_t *source_usb_init(void);
 // Optionaler Hook: gibt an wieviele Frames der HMU-Decoder bisher
 // gesehen hat (debug-only).  Bei keiner aktiven Verbindung == 0.
 typedef struct {
+    int      carrier_sense_raw; // -1 unknown; raw units are 0.5 percent
     uint32_t frames_ok;
     uint32_t frames_crc_err;
     uint32_t frames_truncated;

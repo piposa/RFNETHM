@@ -6,6 +6,7 @@ set(RFNETHM_SOURCES
     "diag_journal.c"
     "hmu_frame.c"
     "carrier_override.c"
+    "carrier_sense.c"
     "bridge.c"
     "source_uart.c"
     "sink_debug.c"

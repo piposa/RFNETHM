@@ -305,6 +305,9 @@ static esp_err_t h_status(httpd_req_t *req)
     json_escape(us.app_tag,  usb_tag_esc,  sizeof(usb_tag_esc));
     json_escape(uts.app_tag, uart_tag_esc, sizeof(uart_tag_esc));
 
+    char carrier_percent[24]="null";
+    if(us.stick_connected && us.carrier_sense_raw>=0)
+        snprintf(carrier_percent,sizeof(carrier_percent),"%d.%d",us.carrier_sense_raw/2,(us.carrier_sense_raw%2)*5);
     char buf[3000];
     int n = snprintf(buf, sizeof(buf),
         "{"
@@ -313,7 +316,7 @@ static esp_err_t h_status(httpd_req_t *req)
                   "\"ap\":%s,\"host\":\"%s\"},"
           "\"src\":{\"active\":\"%s\"},"
           "\"usb\":{\"connected\":%s,\"boot\":%s,\"tag\":\"%s\","
-                  "\"frames_ok\":%u,\"crc_err\":%u,\"trunc\":%u,\"skip\":%u},"
+                  "\"carrier_sense_percent\":%s,\"frames_ok\":%u,\"crc_err\":%u,\"trunc\":%u,\"skip\":%u},"
           "\"uart\":{\"present\":%s,\"boot\":%s,\"flash_lock\":%s,\"tag\":\"%s\","
                    "\"frames_ok\":%u,\"crc_err\":%u,\"trunc\":%u,\"skip\":%u},"
           "\"br\":{\"sinks\":%u,\"rx_bytes\":%u,\"rx_pumps\":%u,"
@@ -345,7 +348,7 @@ static esp_err_t h_status(httpd_req_t *req)
         active_src,
         us.stick_connected ? "true" : "false",
         us.boot_done       ? "true" : "false",
-        usb_tag_esc,
+        usb_tag_esc, carrier_percent,
         (unsigned)us.frames_ok, (unsigned)us.frames_crc_err,
         (unsigned)us.frames_truncated, (unsigned)us.bytes_skipped,
         uts.module_present ? "true" : "false",

@@ -23,6 +23,7 @@
 #include "bridge.h"
 #include "diagnostics.h"
 #include "runtime_monitor.h"
+#include "carrier_sense.h"
 #include <stdatomic.h>
 #include "hmu_frame.h"
 
@@ -93,6 +94,7 @@ static struct {
     SemaphoreHandle_t         disconnect_sem;
     QueueHandle_t             boot_q;
     hmu_decoder_t             decoder;
+    carrier_sense_t           carrier;
     SemaphoreHandle_t         tx_mtx;         // serialize tx() from sinks vs. boot probe
     bool                      ready;          // source.ops->ready()
     bool                      stick_connected;
@@ -147,6 +149,7 @@ static void usb_frame_cb(void *ctx, uint8_t dst, uint8_t cnt,
                          const uint8_t *payload, size_t payload_len)
 {
     (void)ctx;
+    carrier_sense_rx(&S.carrier,dst,cnt,payload,payload_len);
     const char *dst_label =
         dst == HMU_DST_OS       ? "OS/HMSYSTEM"
       : dst == HMU_DST_APP      ? "APP/TRX"
@@ -360,6 +363,7 @@ static esp_err_t cp210x_init(cdc_acm_dev_hdl_t cdc)
 
 static esp_err_t transmit_usb(cdc_acm_dev_hdl_t cdc,const uint8_t *data,size_t len)
 {
+    carrier_sense_tx(&S.carrier,data,len);
     runtime_monitor_usb_tx_begin();
     esp_err_t err=cdc_acm_host_data_tx_blocking(cdc,data,len,500);
     runtime_monitor_usb_tx_end(err);return err;
@@ -502,6 +506,7 @@ static void stick_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(2000));continue;
         }
         xSemaphoreTake(S.tx_mtx,portMAX_DELAY);
+        carrier_sense_reset(&S.carrier);
         S.cdc=cdc;S.stick_connected=true;S.boot_done=false;S.ready=false;S.app_tag[0]=0;
         xSemaphoreGive(S.tx_mtx);
         err=cp210x_init(cdc);
@@ -625,6 +630,7 @@ static void usb_setup_task(void *arg)
 source_t *source_usb_init(void)
 {
     memset(&S,0,sizeof(S));
+    carrier_sense_init(&S.carrier);
     S.disconnect_sem=xSemaphoreCreateBinary();S.boot_q=xQueueCreate(8,sizeof(boot_event_t));S.tx_mtx=xSemaphoreCreateMutex();
     S.source.ops=&s_usb_ops;S.source.short_id="usb";
     atomic_init(&S.generation,0);S.rx_q=xQueueCreate(8,sizeof(usb_rx_chunk_t));
@@ -644,6 +650,7 @@ source_t *source_usb_init(void)
 void source_usb_get_stats(source_usb_stats_t *out)
 {
     if (!out) return;
+    out->carrier_sense_raw = S.stick_connected ? atomic_load(&S.carrier.raw) : -1;
     out->frames_ok        = S.decoder.frames_ok;
     out->frames_crc_err   = S.decoder.frames_crc_err;
     out->frames_truncated = S.decoder.frames_truncated;

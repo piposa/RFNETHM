@@ -104,3 +104,15 @@ runtime checkpoints occur every 10 minutes. The latest saved samples and fault
 survive a power loss. A sudden power loss or total CPU lockup can still prevent
 a final write; saved uptime is explicitly a checkpoint. No automatic runtime
 reboot is added. LED visibility testing is pending on the physical board.
+
+## Stick Carrier Sense display (0.19.8)
+
+The HmIP-RFUSB card displays the latest real Carrier Sense in percent, in
+0.5 percent steps. It passively observes CRC-validated APP 0x0b events and
+APP 0x04/0x01 replies matched to a transmitted GetCarrierSense (0x0a) command.
+Other APP acknowledgements cannot update the measurement. Data is observed
+at the USB source before the optional override; forwarding is unchanged and
+the override remains disabled. The status field is `usb.carrier_sense_percent`.
+No measurement or no connected stick is represented as JSON null / a dash,
+not as zero. Reopening the USB device resets the cache. Reading the dashboard
+does not send additional radio-interface queries.
