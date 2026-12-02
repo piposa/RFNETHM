@@ -13,6 +13,10 @@
 #include "hm_led.h"
 #include "log_buffer.h"
 #include "ota_check.h"
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+#include "net_wifi_backup.h"   // P4-NANO: WLAN-Reserve
+#include "lwip/inet.h"
+#endif
 
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -131,29 +135,47 @@ static const char *reset_reason_str(esp_reset_reason_t r)
 
 // ───── Static asset handlers (gzip pre-compressed) ──────────────────────
 
-static esp_err_t serve_gzip(httpd_req_t *req, const char *mime,
+// Caching der WebUI (Beiwerk, Datenverkehr sparen):
+//  - index.html: no-cache + ETag.  Der Browser fragt bei jedem Laden nach;
+//    bei gleicher Firmware kommt nur ein leeres 304.
+//  - app.js / app.css: eine Woche.  index.html bindet sie als
+//    app.js?v=N / app.css?v=N ein — WER app.js ODER app.css ÄNDERT, MUSS
+//    N in index.html ERHÖHEN, sonst nutzt der Browser die alte Datei.
+// Das ETag ist Firmware-Version + Build-Zeit.
+#define WEBUI_ETAG "\"" FW_VERSION_STRING "-" FW_BUILD_DATE "\""
+#define CACHE_INDEX  "no-cache"
+#define CACHE_ASSET  "max-age=604800"
+
+static esp_err_t serve_gzip(httpd_req_t *req, const char *mime, const char *cache,
                             const uint8_t *start, const uint8_t *end)
 {
+    httpd_resp_set_hdr(req, "Cache-Control", cache);
+    httpd_resp_set_hdr(req, "ETag", WEBUI_ETAG);
+    char inm[96];
+    if (httpd_req_get_hdr_value_str(req, "If-None-Match", inm, sizeof(inm)) == ESP_OK &&
+        strstr(inm, WEBUI_ETAG)) {
+        httpd_resp_set_status(req, "304 Not Modified");
+        return httpd_resp_send(req, NULL, 0);
+    }
     httpd_resp_set_type(req, mime);
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    httpd_resp_set_hdr(req, "Cache-Control", "max-age=300");
     return httpd_resp_send(req, (const char *)start, end - start);
 }
 
 static esp_err_t h_index(httpd_req_t *req)
 {
-    return serve_gzip(req, "text/html; charset=utf-8",
+    return serve_gzip(req, "text/html; charset=utf-8", CACHE_INDEX,
                       index_html_gz_start, index_html_gz_end);
 }
 
 static esp_err_t h_css(httpd_req_t *req)
 {
-    return serve_gzip(req, "text/css", app_css_gz_start, app_css_gz_end);
+    return serve_gzip(req, "text/css", CACHE_ASSET, app_css_gz_start, app_css_gz_end);
 }
 
 static esp_err_t h_js(httpd_req_t *req)
 {
-    return serve_gzip(req, "application/javascript",
+    return serve_gzip(req, "application/javascript", CACHE_ASSET,
                       app_js_gz_start, app_js_gz_end);
 }
 
@@ -308,12 +330,37 @@ static esp_err_t h_status(httpd_req_t *req)
     char carrier_percent[24]="null";
     if(us.stick_connected && us.carrier_sense_raw>=0)
         snprintf(carrier_percent,sizeof(carrier_percent),"%d.%d",us.carrier_sense_raw/2,(us.carrier_sense_raw%2)*5);
+    // P4-NANO: Zustand der WLAN-Reserve als net.wifi_backup.  Fehlt das
+    // Feld (S3, DEV-KIT), zeigt die WebUI das bisherige WLAN-Verhalten.
+    char wb_json[352] = "";
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+    {
+        char wb_ssid_esc[200];
+        json_escape(wifi_backup_ssid(), wb_ssid_esc, sizeof(wb_ssid_esc));
+        // ccu_ip: lokale IP, an die die CCU sendet (HB-RF-ETH, sonst
+        // HMUARTLGW); "" ohne CCU.  Die WebUI hebt diese IP hervor.
+        uint32_t ccu = sink_hbrfeth_ccu_local_ip();
+        if (!ccu) ccu = sink_hmuartlgw_legacy_ccu_local_ip();
+        char ccu_ip[16] = "";
+        if (ccu) { struct in_addr a = { .s_addr = ccu }; inet_ntoa_r(a, ccu_ip, sizeof(ccu_ip)); }
+        snprintf(wb_json, sizeof(wb_json),
+                 ",\"eth_ip\":\"%s\",\"ccu_ip\":\"%s\""
+                 ",\"wifi_backup\":{\"jumper\":%s,\"switch\":%s,\"enabled\":%s,"
+                 "\"up\":%s,\"state\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\"}",
+                 net_eth_ip(), ccu_ip,
+                 wifi_backup_jumper()    ? "true" : "false",
+                 wifi_backup_switch()    ? "true" : "false",
+                 wifi_backup_enabled()   ? "true" : "false",
+                 wifi_backup_connected() ? "true" : "false",
+                 wifi_backup_state(), wb_ssid_esc, wifi_backup_ip());
+    }
+#endif
     char buf[3000];
     int n = snprintf(buf, sizeof(buf),
         "{"
           "\"fw\":{\"version\":\"%s\",\"built\":\"%s\"},"
           "\"net\":{\"up\":%s,\"ssid\":\"%s\",\"ip\":\"%s\","
-                  "\"ap\":%s,\"host\":\"%s\"},"
+                  "\"ap\":%s,\"host\":\"%s\"%s},"
           "\"src\":{\"active\":\"%s\"},"
           "\"usb\":{\"connected\":%s,\"boot\":%s,\"tag\":\"%s\","
                   "\"carrier_sense_percent\":%s,\"frames_ok\":%u,\"crc_err\":%u,\"trunc\":%u,\"skip\":%u},"
@@ -344,7 +391,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "}",
         FW_VERSION_STRING, FW_BUILD_DATE,
         net_is_connected() ? "true" : "false", ssid_esc, net_ip_str(),
-        net_is_ap_mode() ? "true" : "false", net_hostname(),
+        net_is_ap_mode() ? "true" : "false", net_hostname(), wb_json,
         active_src,
         us.stick_connected ? "true" : "false",
         us.boot_done       ? "true" : "false",
@@ -465,7 +512,31 @@ static esp_err_t h_wifi(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing ssid");
         return ESP_FAIL;
     }
-    json_field(body, "pass", pass, sizeof(pass));   // empty pass = open net
+    // Passwort-Regeln:
+    //   "open":true            → offenes Netz, Passwort wird geleert
+    //   "pass":"…" (nicht leer) → neues Passwort
+    //   kein/leeres Passwort    → gleiche SSID wie gespeichert: Passwort
+    //                             bleibt (nichts schreiben); andere SSID:
+    //                             abgelehnt, damit kein Passwort verloren geht
+    json_field(body, "pass", pass, sizeof(pass));
+    bool open_net = json_field_truthy(body, "open");
+    if (open_net) {
+        pass[0] = '\0';
+    } else if (pass[0] == '\0') {
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+        const char *saved = wifi_backup_ssid();
+#else
+        const char *saved = net_ssid();
+#endif
+        if (saved && strcmp(saved, ssid) == 0) {
+            ESP_LOGW(TAG, "WiFi creds unchanged (ssid='%s', password kept)", ssid);
+            httpd_resp_set_type(req, "application/json");
+            return httpd_resp_sendstr(req, "{\"saved\":true,\"pass_kept\":true}");
+        }
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                            "Passwort fehlt (oder 'offenes Netz' waehlen)");
+        return ESP_FAIL;
+    }
 
     // Persistenz UND in-memory-Buffer (s_ssid_buf/s_pass_buf in net.c) in
     // einem Call — sonst zeigt /api/status oder net_ssid() bis zum nächsten
@@ -506,6 +577,14 @@ static esp_err_t h_wifi_scan(httpd_req_t *req)
     static net_scan_entry_t entries[24];
     size_t got = 0;
     esp_err_t err = net_scan(entries, sizeof(entries)/sizeof(entries[0]), &got);
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+    if (err == ESP_ERR_INVALID_STATE) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "text/plain");
+        return httpd_resp_sendstr(req, wifi_backup_enabled()
+                                  ? "WLAN-Reserve startet noch" : "WLAN-Reserve aus");
+    }
+#endif
     if (err != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "scan failed");
         return ESP_FAIL;
@@ -617,10 +696,52 @@ static esp_err_t h_wifi_reset(httpd_req_t *req)
         return ESP_FAIL;
     }
     httpd_resp_set_type(req, "application/json");
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+    // P4-NANO: Ethernet bleibt der Hauptweg, kein AP-Mode — kein Neustart.
+    return httpd_resp_sendstr(req, "{\"reset\":true,\"reboot\":false}");
+#else
     httpd_resp_send(req, "{\"reset\":true,\"reboot\":true}", 28);
     xTaskCreate(delayed_reboot_task, "reboot-cred", 2048, NULL, 5, NULL);
     return ESP_OK;
+#endif
 }
+
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+// POST /api/wifi/enable   body: {"enabled":true|false}
+// WebUI-Schalter der WLAN-Reserve (P4-NANO), im NVS gespeichert.  Ein
+// gesteckter Jumper hält WLAN trotzdem an.
+static esp_err_t h_wifi_enable(httpd_req_t *req)
+{
+    if (require_auth_or_401(req) != ESP_OK) return ESP_FAIL;
+    char body[64] = {0};
+    int total = 0;
+    while (total < (int)sizeof(body) - 1) {
+        int r = httpd_req_recv(req, body + total, sizeof(body) - 1 - total);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            break;
+        }
+        total += r;
+    }
+    body[total] = '\0';
+    if (!strstr(body, "\"enabled\"")) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing enabled");
+        return ESP_FAIL;
+    }
+    esp_err_t err = wifi_backup_set_switch(json_field_truthy(body, "enabled"));
+    if (err != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "nvs write failed");
+        return ESP_FAIL;
+    }
+    char out[96];
+    snprintf(out, sizeof(out), "{\"switch\":%s,\"jumper\":%s,\"enabled\":%s}",
+             wifi_backup_switch()  ? "true" : "false",
+             wifi_backup_jumper()  ? "true" : "false",
+             wifi_backup_enabled() ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, out);
+}
+#endif
 
 // POST /api/source/uart/reset    body: {"hold_in_bl":true|false}
 //
@@ -1163,6 +1284,9 @@ esp_err_t webui_init(uint16_t port)
     u = (httpd_uri_t){ .uri = "/api/wifi",                 .method = HTTP_POST, .handler = h_wifi       }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/wifi/scan",            .method = HTTP_GET,  .handler = h_wifi_scan  }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/wifi/reset",           .method = HTTP_POST, .handler = h_wifi_reset }; httpd_register_uri_handler(s_http, &u);
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+    u = (httpd_uri_t){ .uri = "/api/wifi/enable",          .method = HTTP_POST, .handler = h_wifi_enable }; httpd_register_uri_handler(s_http, &u);
+#endif
     u = (httpd_uri_t){ .uri = "/api/log",                  .method = HTTP_GET,  .handler = h_log        }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/bridge/master",        .method = HTTP_POST, .handler = h_bridge_master }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/led",                  .method = HTTP_POST, .handler = h_led           }; httpd_register_uri_handler(s_http, &u);
