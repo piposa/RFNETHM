@@ -1,11 +1,14 @@
 """PlatformIO pre-build hook for RFNETHM.
 
 For every `pio run` invocation:
-  1. If the project is inside a git repo and the working tree has
+  1. Optional, only with RFNETHM_SNAPSHOT_COMMIT=1 in the environment:
+     if the project is inside a git repo and the working tree has
      uncommitted changes, snapshot them (`git add -A; git commit`) so
      we can revert to any prior built state.  The commit message
      records the *previous* build number — i.e. the commit represents
-     "what was about to be rebuilt".
+     "what was about to be rebuilt".  Off by default: `git add -A`
+     catches everything in the tree and the snapshots clutter the
+     history that goes into pull requests.
   2. Increment `build_number.txt` (relative to firmware/).
   3. Regenerate `src/version.h` with `MAJOR.MINOR.BUILD` and timestamp.
      The header is included by main.c for the runtime banner.
@@ -163,7 +166,11 @@ def main():
         fw_major, fw_minor, fw_build = major, minor, new_build
         new_version = f"{major}.{minor}.{new_build}"
 
-    if REPO_ROOT:
+    # Snapshot-Commit nur auf Wunsch: RFNETHM_SNAPSHOT_COMMIT=1 pio run …
+    snapshot = os.environ.get("RFNETHM_SNAPSHOT_COMMIT", "").strip().lower() in ("1", "true", "yes", "on")
+    if not snapshot:
+        print("[version_bump] no git snapshot (set RFNETHM_SNAPSHOT_COMMIT=1 to enable)")
+    elif REPO_ROOT:
         if _git_autocommit(prev_version):
             print(f"[version_bump] git snapshot committed @ v{prev_version}")
     else:

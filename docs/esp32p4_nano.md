@@ -144,8 +144,8 @@ PLATFORMIO_BUILD_DIR=$HOME/pio-build/rfnethm-build ~/.platformio/penv/bin/pio ru
 Hinweise zum Build:
 
 - Jeder Build zählt `build_number.esp32-p4-nano.txt` hoch (das S3 zählt in
-  `build_number.txt`) und legt über `scripts/version_bump.py` einen
-  Snapshot-Commit an.
+  `build_number.txt`). Einen Snapshot-Commit des Arbeitsstands legt
+  `scripts/version_bump.py` nur mit `RFNETHM_SNAPSHOT_COMMIT=1` an.
 - Eigene sdkconfig-Defaults: `firmware/sdkconfig.p4nano.defaults`. Der
   Bootloader loggt nur ab WARN, sonst überlappt er auf dem P4 die
   Partitionstabelle bei 0x8000.
