@@ -31,6 +31,11 @@ andere Hardware und unterstützt unter anderem den HmIP-RFUSB-Stick. Die
 Anleitungen und vorgebackenen Images dafür sind ausdrücklich als S3-Ziel
 gekennzeichnet. Der P4-Port wird separat mit ESP-IDF gebaut und geflasht.
 
+Als drittes Ziel gibt es den **Waveshare ESP32-P4-NANO** (PlatformIO-Env
+`esp32-p4-nano`): HmIP-RFUSB am USB-A-Port, Ethernet am RJ45, WLAN über den
+onboard ESP32-C6 nur als Reserve per Jumper. Details in
+[docs/esp32p4_nano.md](docs/esp32p4_nano.md).
+
 ---
 
 ## Datenfluss
