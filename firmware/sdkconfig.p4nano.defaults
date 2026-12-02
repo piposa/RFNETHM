@@ -1,0 +1,56 @@
+# RFNETHM — sdkconfig defaults for the Waveshare ESP32-P4-NANO.
+# Detected silicon: ESP32-P4 revision v3.1, 16 MB flash, 32 MB in-package PSRAM.
+# Used only by [env:esp32-p4-nano]; the DEV-KIT template keeps sdkconfig.p4.defaults.
+
+# ---- Chip revision -------------------------------------------------------
+# v3.x silicon: do NOT select the "<3.0" revision family.
+CONFIG_ESP32P4_REV_MIN_301=y
+
+# ---- Flash / PSRAM -------------------------------------------------------
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_SPIRAM=y
+
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_ota.csv"
+
+# ---- Bootloader --------------------------------------------------------
+# On the P4 the bootloader starts at 0x2000; with INFO logging it grows past
+# 0x8000 (= partition table offset of partitions_ota.csv) and overlaps it.
+# WARN logging keeps it below 0x6000 bytes.
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
+# ---- Console -------------------------------------------------------------
+# USB-C → CH343P → UART0 (GPIO37 TX / GPIO38 RX).  No secondary console on
+# USB-Serial-JTAG: the board does not route it to a connector.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# ---- Logging -------------------------------------------------------------
+CONFIG_LOG_COLORS=y
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# ---- USB Host (HmIP-RFUSB on the USB-A OTG port) -------------------------
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=256
+
+# ---- System observability (same as the S3 build) ------------------------
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
+CONFIG_ESP_COREDUMP_CHECK_BOOT=y
+CONFIG_ESP_COREDUMP_LOGS=y
+CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=32
+CONFIG_ESP_COREDUMP_USE_STACK_SIZE=y
+CONFIG_ESP_COREDUMP_STACK_SIZE=1024
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_PANIC_HANDLER_IRAM=y
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS=y
+CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
+
+# ---- LWIP ----------------------------------------------------------------
+CONFIG_LWIP_MAX_SOCKETS=16
+# IP_PKTINFO: HB-RF-ETH merkt sich, an welche lokale IP (Ethernet oder
+# WLAN) die CCU sendet; die WebUI hebt diese IP hervor.
+CONFIG_LWIP_NETBUF_RECVINFO=y

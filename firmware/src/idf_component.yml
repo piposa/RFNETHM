@@ -31,3 +31,20 @@ dependencies:
     version: "^1.0.0"
     rules:
       - if: "idf_version >= 6.0"
+
+  espressif/esp_hosted:
+    # P4-NANO: WLAN-Reserve über den ESP32-C6 (SDIO).  Wird für alle
+    # esp32p4-Builds geladen, aber nur im p4nano-Build gebaut (die
+    # DEV-KIT-Vorlage schließt die Komponente per EXCLUDE_COMPONENTS aus,
+    # siehe firmware/CMakeLists.txt).
+    # 2.x statt 3.x: 3.x bringt eine eigene Kconfig-Generierung mit
+    # (-include-Flags), die der PlatformIO-Builder nicht verarbeiten kann.
+    version: "^2.13.1"
+    rules:
+      - if: "target == esp32p4"
+
+  espressif/esp_wifi_remote:
+    # Stellt die esp_wifi-API auf dem P4 bereit und leitet sie an esp_hosted.
+    version: "^1.6.5"
+    rules:
+      - if: "target == esp32p4"
