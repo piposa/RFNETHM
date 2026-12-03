@@ -73,7 +73,7 @@ nötig.
   nächsten Neustart initialisiert. Ist beim Booten weder Jumper noch
   Schalter gesetzt, wird der C6 gar nicht angesprochen.
 - **Zugangsdaten** werden unter „WiFi konfigurieren…“ gesetzt und sofort
-  übernommen, ohne Neustart. „Zugangsdaten löschen“ startet ebenfalls nicht
+  übernommen, ohne Neustart. „Creds löschen → AP-Mode“ startet ebenfalls nicht
   neu.
 - **Captive-AP**: Ist WLAN an und keine SSID gespeichert, öffnet der C6 den
   offenen AP „RFNetHM XXXX“ (192.168.4.1, DHCP, DNS-Antworten auf die

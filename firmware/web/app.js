@@ -393,8 +393,14 @@ function updateWifiBackup(wb, current = true) {
   $("btn-wifi-cfg").title = wb.enabled ? "" : "Erst Wifi einschalten";
   // Modal: kein Reboot; ohne Zugangsdaten startet der Captive-AP sofort
   $("btn-wifi-connect").textContent = "Speichern + verbinden";
-  $("btn-wifi-reset").textContent   = "Zugangsdaten löschen";
-  $("wifi-ap-hint").hidden = true;
+  $("btn-wifi-reset").textContent   = "Creds löschen → AP-Mode";
+  // Wie beim S3, aber ohne Reboot: der AP startet sofort, Ethernet bleibt.
+  const hint = $("wifi-ap-hint");
+  hint.hidden = false;
+  hint.textContent = "Erzwingt den Captive-AP: das Gerät öffnet sofort (ohne Reboot) den offenen AP ";
+  const code = document.createElement("code");
+  code.textContent = wb.ap_ssid || "RFNetHM XXXX";
+  hint.append(code, " (letzte 4 Hex-Stellen der Base-MAC). Verbinden, Browser zeigt automatisch die Konfig-Seite. Ethernet bleibt aktiv.");
 }
 $("wb-switch").addEventListener("change", async (ev) => {
   const want = ev.target.checked;
@@ -553,7 +559,7 @@ $("btn-wifi-connect").addEventListener("click", connectWifi);
 
 async function resetWifi() {
   if (!confirm(wbInfo
-      ? "Gespeicherte WLAN-Zugangsdaten löschen? Ethernet bleibt aktiv, kein Neustart."
+      ? "Gespeicherte WLAN-Daten löschen und den Captive-AP starten? Ethernet bleibt aktiv, kein Neustart."
       : "Gespeicherte WLAN-Daten löschen und im Captive-AP-Mode neustarten?")) return;
   const msg = $("wifi-modal-msg");
   msg.className = "modal-msg";
@@ -563,7 +569,7 @@ async function resetWifi() {
     if (!r.ok) throw new Error("HTTP " + r.status);
     msg.className = "modal-msg ok";
     msg.textContent = wbInfo
-      ? (wbInfo.enabled ? "Zugangsdaten gelöscht — Captive-AP startet" : "Zugangsdaten gelöscht")
+      ? (wbInfo.enabled ? "Creds gelöscht — Captive-AP startet" : "Creds gelöscht")
       : "Creds gelöscht — Reboot in den AP-Mode…";
     if (wbInfo) tick();
   } catch (e) {

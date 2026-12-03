@@ -441,7 +441,7 @@ wirkt ohne Neustart.
   Adresse der CCU ist hervorgehoben.
 - Zugangsdaten werden über „WiFi konfigurieren…“ gesetzt und sofort
   übernommen. Ist WLAN an und sind keine Zugangsdaten gespeichert (oder
-  wurden sie mit „Zugangsdaten löschen“ entfernt), startet der offene
+  wurden sie mit „Creds löschen → AP-Mode“ entfernt), startet der offene
   **Captive-AP** „RFNetHM XXXX“ (192.168.4.1), unabhängig vom
   Ethernet-Link. Nach erfolgreicher WLAN-Verbindung geht er nach 30 s aus.
 - Der C6 braucht eine esp_hosted-Firmware passend zur Host-Seite (getestet:
