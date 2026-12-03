@@ -52,7 +52,10 @@ static const char *TAG = "src-uart";
 #endif
 #define PIN_TX           RFNETHM_UART_TX_GPIO
 #define PIN_RX           RFNETHM_UART_RX_GPIO
-#define PIN_RST_HMMOD    16   // eQ3-Pin 12 (HM-MOD-RPI-PCB)
+#ifndef RFNETHM_HMMOD_RESET_GPIO
+#define RFNETHM_HMMOD_RESET_GPIO 16
+#endif
+#define PIN_RST_HMMOD    RFNETHM_HMMOD_RESET_GPIO   // eQ3-Pin 12 (HM-MOD-RPI-PCB); -1 = nicht vorhanden
 #define PIN_RST_RPIRF    RFNETHM_RPI_RESET_GPIO // eQ3-Pin 35 (RPI-RF-MOD alt)
 
 #define UART_NUM         UART_NUM_1
@@ -110,6 +113,7 @@ static bool s_recovery_pending;
 
 static void cfg_gpio_in_pull(int pin, int up, int down)
 {
+    if (pin < 0) return;   // Reset-Leitung auf diesem Board nicht vorhanden
     gpio_config_t io = {
         .pin_bit_mask = (1ULL << pin),
         .mode         = GPIO_MODE_INPUT,
@@ -122,6 +126,7 @@ static void cfg_gpio_in_pull(int pin, int up, int down)
 
 static void cfg_gpio_out(int pin, int level)
 {
+    if (pin < 0) return;   // Reset-Leitung auf diesem Board nicht vorhanden
     gpio_config_t io = {
         .pin_bit_mask = (1ULL << pin),
         .mode         = GPIO_MODE_OUTPUT,
@@ -141,6 +146,7 @@ static void cfg_gpio_out(int pin, int level)
 //   active_high=1 (active-HIGH): output(1) 50ms → output(0) 50ms → input+pull-down 50ms
 static void reset_pulse_pol(int pin, int active_high)
 {
+    if (pin < 0) return;   // Reset-Leitung auf diesem Board nicht vorhanden
     int assert_lvl  = active_high ? 1 : 0;
     int release_lvl = active_high ? 0 : 1;
     cfg_gpio_out(pin, assert_lvl);
@@ -154,6 +160,7 @@ static void reset_pulse_pol(int pin, int active_high)
 // Hält pin im asserted-reset Zustand (Modul soll stumm bleiben).
 static void hold_in_reset(int pin, int active_high)
 {
+    if (pin < 0) return;   // Reset-Leitung auf diesem Board nicht vorhanden
     cfg_gpio_out(pin, active_high ? 1 : 0);
 }
 
@@ -319,6 +326,7 @@ static void remember_rst(int pin, int active_high)
 static bool try_reset_get_banner(int pin, int active_high, int wait_ms,
                                  boot_event_t *ev_out)
 {
+    if (pin < 0) return false;
     drain_boot_q();
     reset_pulse_pol(pin, active_high);
     return wait_boot_event(ev_out, pdMS_TO_TICKS(wait_ms));
@@ -619,6 +627,12 @@ source_t *source_uart_init(void)
         ESP_LOGE(TAG, "UART1 install failed");
         return NULL;
     }
+#ifdef RFNETHM_UART_RX_PULLUP
+    // RX-Leitung ruht auf HIGH, auch wenn kein Modul gesteckt ist.  Sonst
+    // liefert ein offener Header-Pin Rauschbytes und die Source meldet
+    // fälschlich module_present.
+    gpio_pullup_en(PIN_RX);
+#endif
     uart_flush_input(UART_NUM);
 
     xTaskCreate(uart_rx_task, "src-uart-rx", 4096, NULL, 5, NULL);

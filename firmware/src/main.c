@@ -239,7 +239,7 @@ void app_main(void)
     // USB enumeration cannot block WiFi and HTTP initialization.
     diagnostics_phase(DIAG_RADIO);
     s_src_uart=source_uart_init();
-#if CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_IDF_TARGET_ESP32P4 && !defined(RFNETHM_USB_HOST)
     s_src_usb=NULL;
 #else
     s_src_usb=source_usb_init();

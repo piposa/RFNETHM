@@ -75,11 +75,65 @@ function setActiveSource(active) {
 function setNetMode(ap) {
   const el = $("st-net-mode");
   el.classList.remove("sta", "ap");
+  el.title = "Aktueller WiFi-Modus";
   if (ap) { el.classList.add("ap");  el.textContent = "AP"; }
   else    { el.classList.add("sta"); el.textContent = "STA"; }
 }
+// P4-NANO: Pill zeigt die aktiven Verbindungen statt STA/AP.
+function setNetLinks(net) {
+  const el = $("st-net-mode");
+  const eth = !!net.eth_ip, wifi = !!(net.wifi_backup && net.wifi_backup.up);
+  const ap = !!(net.wifi_backup && net.wifi_backup.ap);
+  const txt = [eth && "ETH", wifi && "WIFI", ap && "AP"].filter(Boolean).join(" + ");
+  el.classList.remove("sta", "ap");
+  el.classList.add(txt ? "sta" : "ap");
+  el.textContent = txt || "offline";
+  el.title = "Aktive Verbindungen";
+}
+
+// ───── Eingaben (Lock, LED, Wifi-Schalter) ─────
+// Gemeinsame Regeln: Ein Klick schickt einen POST; solange er läuft, und
+// für Statusantworten, die vor dem Klick angefragt wurden, wird die Anzeige
+// dieser Eingabe nicht überschrieben.  Danach zeigt der nächste Status den
+// tatsächlichen Zustand des Boards (auch nach einem Fehler).  Fehler werden
+// angezeigt, nicht nur in der Konsole geloggt.
+var __inputs = {};   // key → { gen, busy }
+function inputSnapshot() {
+  const snap = {};
+  for (const k in __inputs) snap[k] = __inputs[k].gen;
+  return snap;
+}
+function inputCurrent(key, snap) {
+  const st = __inputs[key];
+  return !st || (!st.busy && snap[key] === st.gen);
+}
+async function postInput(key, url, body, what) {
+  const st = __inputs[key] || (__inputs[key] = { gen: 0, busy: false });
+  st.gen++;
+  st.busy = true;
+  try {
+    const r = await fetch(url, {
+      method:  "POST",
+      headers: { "Content-Type": "application/json" },
+      body:    JSON.stringify(body)
+    });
+    if (!r.ok) {
+      const t = (await r.text().catch(() => "")).trim();
+      throw new Error("HTTP " + r.status + (t ? " – " + t.slice(0, 120) : ""));
+    }
+    return await r.json().catch(() => ({}));
+  } catch (e) {
+    alert(what + " fehlgeschlagen: " + e.message);
+    return null;
+  } finally {
+    st.busy = false;
+    st.gen++;
+    tick();
+  }
+}
 
 async function tick() {
+  const inputSnap = inputSnapshot();   // Antworten älter als ein Klick verwerfen
   try {
     const r = await fetch("/api/status", { cache: "no-store" });
     if (!r.ok) throw new Error("status " + r.status);
@@ -133,9 +187,17 @@ async function tick() {
     setActiveSource(j.src && j.src.active);
 
     // Net tile
-    setNetMode(!!j.net.ap);
+    if (j.net.wifi_backup) setNetLinks(j.net); else setNetMode(!!j.net.ap);
     $("st-ip").textContent       = j.net.ip || "0.0.0.0";
+    // P4-NANO: Ethernet + WLAN-Reserve; net.ssid ist dort eine Zustandszeile.
+    const wb = j.net.wifi_backup;
+    savedSsid = wb ? (wb.ssid || "") : (j.net.ap ? "" : (j.net.ssid || ""));
     $("st-ssid").textContent     = "SSID " + (j.net.ssid || "(none)");
+    $("st-ssid").hidden = !!wb;
+    $("st-ip").hidden   = !!wb;
+    $("st-ips").hidden  = !wb;
+    if (wb) renderNetIps(j.net);
+    updateWifiBackup(wb, inputCurrent("wifi", inputSnap));
     $("st-host").textContent     = j.net.host || "—";
     if (j.net.ap) {
       $("st-net-state").textContent = "Captive AP";
@@ -171,7 +233,7 @@ async function tick() {
     $("st-hb-tx").textContent      = j.hb.tx;
     $("st-hb-ka").textContent      = j.hb.ka_timeouts;
     $("st-hb-crc").textContent     = j.hb.bad_crc;
-    if (j.led) renderLed(j.led);
+    if (j.led && inputCurrent("led", inputSnap)) renderLed(j.led);
 
     // Raw-TCP tile
     $("st-tcp-port").textContent    = j.tcp.port;
@@ -199,7 +261,7 @@ async function tick() {
       $("st-br-rejlock").textContent = j.tx.rej_total;
       // Reflect mode in the radios — only if user isn't currently dragging
       // a click (= we just sent a POST and are waiting for echo).
-      if (!window.__tx_master_pending) {
+      if (inputCurrent("tx", inputSnap)) {
         const desired = (j.tx.mode === "pinned") ? j.tx.owner : "auto";
         const radios = document.querySelectorAll('input[name=tx-master]');
         radios.forEach(r => { r.checked = (r.value === desired); });
@@ -269,7 +331,107 @@ async function tick() {
 }
 
 // ============ WiFi-Modal ============
+// ───── WLAN-Reserve (P4-NANO) ─────
+// Nur aktiv, wenn /api/status net.wifi_backup liefert.  WLAN an = Jumper
+// ODER Schalter; der Jumper lässt sich in der WebUI nicht überstimmen.
+var wbInfo = null;   // var: tick() kann vor dieser Zeile laufen
+// Ethernet- und Wifi-IP untereinander.  Nutzt die CCU eine davon
+// (net.ccu_ip), wird sie groß dargestellt, die andere klein; ohne CCU sind
+// beide gleich groß.
+function renderNetIps(net) {
+  const wb = net.wifi_backup;
+  const lines = [{ ip: net.eth_ip, label: "Ethernet" }];
+  if (wb.up && wb.ip && wb.ip !== "0.0.0.0") lines.push({ ip: wb.ip, label: "Wifi" });
+  const ccu = net.ccu_ip || "";
+  const ccuKnown = lines.some(l => l.ip && l.ip === ccu);
+  const box = $("st-ips");
+  box.textContent = "";
+  lines.forEach(l => {
+    const row = document.createElement("div");
+    row.className = "net-ip" + (ccuKnown ? (l.ip === ccu ? " ccu" : " dim") : "");
+    const ip = document.createElement("span");
+    ip.className = "ip" + (l.ip ? "" : " none");
+    ip.textContent = l.ip || "kein Link";
+    const lbl = document.createElement("span");
+    lbl.className = "lbl";
+    lbl.textContent = l.label;
+    const sub = document.createElement("div");
+    sub.className = "sub";
+    sub.append(lbl);
+    if (ccuKnown && l.ip === ccu) {
+      const tag = document.createElement("span");
+      tag.className = "ccu-tag";
+      tag.textContent = "CCU";
+      tag.title = "Diese Adresse nutzt die CCU";
+      sub.append(tag);
+    }
+    row.append(ip, sub);
+    box.append(row);
+  });
+}
+
+function updateWifiBackup(wb, current = true) {
+  const row = $("wb-row");
+  if (!wb) { wbInfo = null; row.hidden = true; return; }
+  row.hidden = false;
+  if (!current) return;   // Schaltvorgang läuft / Antwort veraltet
+  wbInfo = wb;
+  const sw = $("wb-switch");
+  sw.checked = !!wb.enabled;
+  sw.disabled = !!wb.jumper;
+  $("wb-switch-label").classList.toggle("locked", !!wb.jumper);
+  $("wb-switch-label").title = wb.jumper
+    ? "Jumper an GPIO46 gesteckt — Wifi bleibt an, bis er gezogen wird"
+    : "Wifi über den ESP32-C6 ein-/ausschalten (gespeichert)";
+  // "ein"/"aus"; Zwischenzustände (verbindet, keine Zugangsdaten …) dahinter.
+  let st = wb.enabled ? "ein" : "aus";
+  if (wb.enabled && wb.ap) st += " · Captive-AP „" + (wb.ap_ssid || "") + "“";
+  else if (wb.enabled && !wb.up && wb.state) st += " · " + wb.state;
+  if (wb.jumper) st += " (Jumper)";
+  $("wb-state").textContent = st;
+  $("btn-wifi-cfg").disabled = !wb.enabled;
+  $("btn-wifi-cfg").title = wb.enabled ? "" : "Erst Wifi einschalten";
+  // Modal: kein Reboot; ohne Zugangsdaten startet der Captive-AP sofort
+  $("btn-wifi-connect").textContent = "Speichern + verbinden";
+  $("btn-wifi-reset").textContent   = "Creds löschen → AP-Mode";
+  // Wie beim S3, aber ohne Reboot: der AP startet sofort, Ethernet bleibt.
+  const hint = $("wifi-ap-hint");
+  hint.hidden = false;
+  hint.textContent = "Erzwingt den Captive-AP: das Gerät öffnet sofort (ohne Reboot) den offenen AP ";
+  const code = document.createElement("code");
+  code.textContent = wb.ap_ssid || "RFNetHM XXXX";
+  hint.append(code, " (letzte 4 Hex-Stellen der Base-MAC). Verbinden, Browser zeigt automatisch die Konfig-Seite. Ethernet bleibt aktiv.");
+}
+$("wb-switch").addEventListener("change", async (ev) => {
+  const want = ev.target.checked;
+  ev.target.disabled = true;
+  $("wb-state").textContent = want ? "schalte ein…" : "schalte aus…";
+  const res = await postInput("wifi", "/api/wifi/enable", { enabled: want }, "Wifi schalten");
+  if (res && !want && res.jumper) alert("Schalter ist aus, aber der Jumper an GPIO46 hält Wifi an.");
+});
+
+// Gespeicherte SSID (aus /api/status).  Das Passwort liefert das Board nie
+// aus; leer lassen bei gleicher SSID = gespeichertes Passwort behalten.
+var savedSsid = "";
+function updatePassHint() {
+  const open = $("wifi-modal-open").checked;
+  const same = savedSsid && $("wifi-modal-ssid").value.trim() === savedSsid;
+  const pw = $("wifi-modal-pass");
+  pw.disabled = open;
+  if (open) pw.value = "";
+  pw.placeholder = open ? "offenes Netz — kein Passwort"
+                 : same ? "leer lassen = gespeichertes Passwort behalten"
+                 : "Passwort";
+}
+$("wifi-modal-ssid").addEventListener("input", updatePassHint);
+$("wifi-modal-open").addEventListener("change", updatePassHint);
+
 function openWifiModal() {
+  if (wbInfo && !wbInfo.enabled) return;
+  $("wifi-modal-ssid").value = savedSsid;
+  $("wifi-modal-pass").value = "";
+  $("wifi-modal-open").checked = false;
+  updatePassHint();
   $("wifi-modal").classList.add("open");
   $("wifi-modal-msg").textContent = "";
   $("wifi-modal-msg").className = "modal-msg";
@@ -295,6 +457,7 @@ async function scanWifi() {
   msg.textContent = "Scan läuft (ca. 4–6 s)…";
   try {
     const r = await fetch("/api/wifi/scan", { cache: "no-store" });
+    if (r.status === 409) throw new Error(await r.text());
     if (!r.ok) throw new Error("HTTP " + r.status);
     const list = await r.json();
     // De-dup auf SSID, stärkstes Signal gewinnt
@@ -314,6 +477,7 @@ async function scanWifi() {
       sorted.forEach(n => {
         const o = document.createElement("option");
         o.value = n.ssid;
+        o.dataset.auth = n.auth || "";
         const lock = n.auth && n.auth !== "open" ? "🔒 " : "";
         o.textContent = `${lock}${n.ssid}  (${n.rssi} dBm, ch${n.ch})`;
         sel.appendChild(o);
@@ -334,13 +498,17 @@ $("btn-wifi-scan").addEventListener("click", scanWifi);
 $("wifi-scan-select").addEventListener("change", (ev) => {
   if (ev.target.value) {
     $("wifi-modal-ssid").value = ev.target.value;
-    $("wifi-modal-pass").focus();
+    const opt = ev.target.selectedOptions[0];
+    $("wifi-modal-open").checked = !!opt && opt.dataset.auth === "open";
+    updatePassHint();
+    if (!$("wifi-modal-open").checked) $("wifi-modal-pass").focus();
   }
 });
 
 async function connectWifi() {
   const ssid = $("wifi-modal-ssid").value.trim();
   const pass = $("wifi-modal-pass").value;
+  const open = $("wifi-modal-open").checked;
   const msg  = $("wifi-modal-msg");
   msg.className = "modal-msg";
   if (!ssid) {
@@ -348,15 +516,38 @@ async function connectWifi() {
     msg.textContent = "SSID darf nicht leer sein";
     return;
   }
+  const keep = !open && !pass && ssid === savedSsid;
+  if (!open && !pass && !keep) {
+    msg.classList.add("error");
+    msg.textContent = "Passwort eingeben oder „Offenes Netz“ ankreuzen";
+    return;
+  }
   msg.textContent = "speichere…";
   try {
+    // "open" zuerst: das Board sucht die Schlüssel per Textsuche.
+    const body = { open };
+    body.ssid = ssid;
+    if (pass && !open) body.pass = pass;
     const r = await fetch("/api/wifi", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ssid, pass })
+      body: JSON.stringify(body)
     });
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    if (!r.ok) {
+      const t = (await r.text().catch(() => "")).trim();
+      throw new Error("HTTP " + r.status + (t ? " – " + t.slice(0, 120) : ""));
+    }
+    const res = await r.json().catch(() => ({}));
     msg.className = "modal-msg ok";
+    if (res.pass_kept) {
+      msg.textContent = "unverändert — " + ssid + " mit gespeichertem Passwort";
+      return;
+    }
+    if (wbInfo) {
+      msg.textContent = "gespeichert — verbinde mit " + ssid + " (Status in der Netzwerk-Kachel)";
+      tick();
+      return;
+    }
     msg.textContent = "gespeichert — Reboot in 1 s, danach Connect zu " + ssid;
     setTimeout(() => fetch("/api/reboot", { method: "POST" }).catch(() => {}), 1000);
   } catch (e) {
@@ -367,7 +558,9 @@ async function connectWifi() {
 $("btn-wifi-connect").addEventListener("click", connectWifi);
 
 async function resetWifi() {
-  if (!confirm("Gespeicherte WLAN-Daten löschen und im Captive-AP-Mode neustarten?")) return;
+  if (!confirm(wbInfo
+      ? "Gespeicherte WLAN-Daten löschen und den Captive-AP starten? Ethernet bleibt aktiv, kein Neustart."
+      : "Gespeicherte WLAN-Daten löschen und im Captive-AP-Mode neustarten?")) return;
   const msg = $("wifi-modal-msg");
   msg.className = "modal-msg";
   msg.textContent = "lösche Creds…";
@@ -375,7 +568,10 @@ async function resetWifi() {
     const r = await fetch("/api/wifi/reset", { method: "POST" });
     if (!r.ok) throw new Error("HTTP " + r.status);
     msg.className = "modal-msg ok";
-    msg.textContent = "Creds gelöscht — Reboot in den AP-Mode…";
+    msg.textContent = wbInfo
+      ? (wbInfo.enabled ? "Creds gelöscht — Captive-AP startet" : "Creds gelöscht")
+      : "Creds gelöscht — Reboot in den AP-Mode…";
+    if (wbInfo) tick();
   } catch (e) {
     msg.className = "modal-msg error";
     msg.textContent = "Fehler: " + e.message;
@@ -515,26 +711,8 @@ $("btn-log-clear").addEventListener("click", () => {
 });
 
 // ============ TX-Master radios ============
-async function postTxMaster(value) {
-  window.__tx_master_pending = true;
-  try {
-    const r = await fetch("/api/bridge/master", {
-      method:  "POST",
-      headers: { "Content-Type": "application/json" },
-      body:    JSON.stringify({ sink: value })
-    });
-    if (!r.ok) {
-      console.warn("tx-master POST failed:", r.status);
-    }
-  } catch (e) {
-    console.warn("tx-master POST error:", e);
-  } finally {
-    // Kurzes Cooldown — verhindert, dass die nächste tick() das Radio
-    // überschreibt, BEVOR der Server den neuen Status reflektiert.
-    setTimeout(() => { window.__tx_master_pending = false; }, 1500);
-    // Sofort einen tick triggern, damit User direktes Feedback sieht
-    tick();
-  }
+function postTxMaster(value) {
+  return postInput("tx", "/api/bridge/master", { sink: value }, "TX-Master setzen");
 }
 document.querySelectorAll('input[name=tx-master]').forEach(r => {
   r.addEventListener("change", (ev) => {
@@ -550,7 +728,6 @@ document.querySelectorAll('input[name=tx-master]').forEach(r => {
 let __led_state = { r: false, g: false, b: false };
 const LED_SRC_NAMES = { boot: "Boot", local: "lokal", host: "CCU", api: "Test" };
 function renderLed(led) {
-  if (window.__led_pending) return;
   __led_state = { r: !!led.r, g: !!led.g, b: !!led.b };
   const dots = $("st-hb-led");
   dots.classList.toggle("led-disabled", !led.enabled);
@@ -559,20 +736,8 @@ function renderLed(led) {
     ? (LED_SRC_NAMES[led.src] || led.src) + (led.hold ? " (Hold)" : "") + " · " + led.host_cmds + " CCU-Cmds"
     : "nicht beschaltet";
 }
-async function postLed(next) {
-  window.__led_pending = true;
-  try {
-    const r = await fetch("/api/led", {
-      method:  "POST",
-      headers: { "Content-Type": "application/json" },
-      body:    JSON.stringify(Object.assign({ hold_ms: 5000 }, next))
-    });
-    if (!r.ok) console.warn("led POST failed:", r.status);
-  } catch (e) {
-    console.warn("led POST error:", e);
-  } finally {
-    setTimeout(() => { window.__led_pending = false; tick(); }, 300);
-  }
+function postLed(next) {
+  return postInput("led", "/api/led", Object.assign({ hold_ms: 5000 }, next), "LED schalten");
 }
 $("st-hb-led").addEventListener("click", (ev) => {
   const dot = ev.target.closest(".led-dot");
