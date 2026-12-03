@@ -87,7 +87,7 @@ Welche Funkmodule und welcher Netzweg auf welchem Board gehen, steht im
 | RGB-LED des RPI-RF-MOD | ja | ja | ja (Pins vorläufig) |
 | **Ethernet** | nein | ja, IP101 am RJ45 | ja, IP101 am RJ45 (Hauptweg) |
 | **WLAN** | ja (Hauptweg) | nein | nur Reserve über den onboard ESP32-C6, per Jumper oder WebUI-Schalter |
-| WLAN-Einrichtung | Improv-Serial, Captive-AP, WebUI | – | WebUI (kein AP-Mode) |
+| WLAN-Einrichtung | Improv-Serial, Captive-AP, WebUI | – | WebUI, Captive-AP |
 | Board-Status-LED | WS2812 (GPIO48) | nein | nein |
 | Build | PlatformIO, Env `rfnethm` | ESP-IDF 5.5.x, `firmware/build_p4.ps1` (Windows) | PlatformIO, Env `esp32-p4-nano` |
 | ESP-IDF | 5.5.6 (pioarduino 55.03.313) | 5.5.x aus der lokalen ESP-IDF-Installation | 5.5.6 (pioarduino 55.03.313) |
@@ -172,8 +172,8 @@ curl -X POST --data-binary @firmware.bin http://rfnethm-XXXX.local/api/ota
 ```
 
 Die Update-Prüfung in der WebUI (`/api/update/check`) fragt das Manifest des
-S3-Webflashers ab. Für die P4-Ziele gibt es dort keine Images; dort nur
-selbst gebaute Firmware des passenden Ziels einspielen.
+S3-Webflashers ab und zeigt eine neuere Version in der Kopfzeile an. Auf den
+P4-Zielen ist sie abgeschaltet, weil es dort keine P4-Images gibt.
 
 ### OpenCCU / RaspberryMatic einbinden
 
@@ -440,7 +440,10 @@ wirkt ohne Neustart.
 - Die Netzwerk-Kachel zeigt die Ethernet-IP und darunter die WLAN-IP; die
   Adresse der CCU ist hervorgehoben.
 - Zugangsdaten werden über „WiFi konfigurieren…“ gesetzt und sofort
-  übernommen. Einen AP-Mode gibt es nicht.
+  übernommen. Ist WLAN an und sind keine Zugangsdaten gespeichert (oder
+  wurden sie mit „Zugangsdaten löschen“ entfernt), startet der offene
+  **Captive-AP** „RFNetHM XXXX“ (192.168.4.1), unabhängig vom
+  Ethernet-Link. Nach erfolgreicher WLAN-Verbindung geht er nach 30 s aus.
 - Der C6 braucht eine esp_hosted-Firmware passend zur Host-Seite (getestet:
   2.13.1). Wie sie über SDIO aktualisiert wird, steht in der
   [NANO-Doku](docs/esp32p4_nano.md#esp32-c6-firmware-aktualisieren).

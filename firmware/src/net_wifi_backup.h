@@ -46,6 +46,8 @@ bool        wifi_backup_connected(void);   // STA verbunden und IPv4 vorhanden
 const char *wifi_backup_ip(void);          // "0.0.0.0" wenn keine Adresse
 const char *wifi_backup_ssid(void);        // gespeicherte SSID oder ""
 const char *wifi_backup_state(void);       // Kurzstatus für WebUI/Log
+bool        wifi_backup_ap_active(void);   // Captive-AP läuft (WLAN an, keine Zugangsdaten)
+const char *wifi_backup_ap_ssid(void);     // "RFNetHM XXXX"
 
 // Schalter setzen und im NVS speichern; wirkt sofort.
 esp_err_t wifi_backup_set_switch(bool on);

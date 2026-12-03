@@ -74,7 +74,14 @@ nötig.
   Schalter gesetzt, wird der C6 gar nicht angesprochen.
 - **Zugangsdaten** werden unter „WiFi konfigurieren…“ gesetzt und sofort
   übernommen, ohne Neustart. „Zugangsdaten löschen“ startet ebenfalls nicht
-  neu; einen AP-Mode gibt es auf dem NANO nicht.
+  neu.
+- **Captive-AP**: Ist WLAN an und keine SSID gespeichert, öffnet der C6 den
+  offenen AP „RFNetHM XXXX“ (192.168.4.1, DHCP, DNS-Antworten auf die
+  AP-Adresse), unabhängig vom Ethernet-Link. Die WebUI ist dort erreichbar;
+  Handys und Laptops öffnen sie als Captive-Portal. 30 s nach erfolgreicher
+  WLAN-Verbindung geht der AP aus, ebenso beim Ausschalten von WLAN. In der
+  Kachel steht dann „Captive-AP …“, die Kopfzeile zeigt `AP`. API:
+  `net.wifi_backup.ap` und `ap_ssid`.
 - Ethernet und WLAN laufen parallel. Solange Ethernet einen Link hat,
   gehen alle Pakete über Ethernet, auch ins eigene Subnetz: Die Firmware
   stellt die Ethernet-Schnittstelle in lwIPs Liste nach vorn, sonst würden

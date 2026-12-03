@@ -16,6 +16,7 @@
 #ifdef RFNETHM_WIFI_JUMPER_GPIO
 #include "net_wifi_backup.h"   // P4-NANO: WLAN-Reserve
 #include "lwip/inet.h"
+#include "lwip/sockets.h"
 #endif
 
 #include "esp_http_server.h"
@@ -332,7 +333,7 @@ static esp_err_t h_status(httpd_req_t *req)
         snprintf(carrier_percent,sizeof(carrier_percent),"%d.%d",us.carrier_sense_raw/2,(us.carrier_sense_raw%2)*5);
     // P4-NANO: Zustand der WLAN-Reserve als net.wifi_backup.  Fehlt das
     // Feld (S3, DEV-KIT), zeigt die WebUI das bisherige WLAN-Verhalten.
-    char wb_json[352] = "";
+    char wb_json[448] = "";
 #ifdef RFNETHM_WIFI_JUMPER_GPIO
     {
         char wb_ssid_esc[200];
@@ -346,13 +347,15 @@ static esp_err_t h_status(httpd_req_t *req)
         snprintf(wb_json, sizeof(wb_json),
                  ",\"eth_ip\":\"%s\",\"ccu_ip\":\"%s\""
                  ",\"wifi_backup\":{\"jumper\":%s,\"switch\":%s,\"enabled\":%s,"
-                 "\"up\":%s,\"state\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\"}",
+                 "\"up\":%s,\"state\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\","
+                 "\"ap\":%s,\"ap_ssid\":\"%s\"}",
                  net_eth_ip(), ccu_ip,
                  wifi_backup_jumper()    ? "true" : "false",
                  wifi_backup_switch()    ? "true" : "false",
                  wifi_backup_enabled()   ? "true" : "false",
                  wifi_backup_connected() ? "true" : "false",
-                 wifi_backup_state(), wb_ssid_esc, wifi_backup_ip());
+                 wifi_backup_state(), wb_ssid_esc, wifi_backup_ip(),
+                 wifi_backup_ap_active() ? "true" : "false", wifi_backup_ap_ssid());
     }
 #endif
     char buf[3000];
@@ -391,7 +394,15 @@ static esp_err_t h_status(httpd_req_t *req)
         "}",
         FW_VERSION_STRING, FW_BUILD_DATE,
         net_is_connected() ? "true" : "false", ssid_esc, net_ip_str(),
-        net_is_ap_mode() ? "true" : "false", net_hostname(), wb_json,
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+        // NANO: Ethernet bleibt der Hauptweg; der Captive-AP steht in
+        // net.wifi_backup.ap, net.ap bleibt false (sonst schaltet die WebUI
+        // Netz-Kachel und mDNS-Link in den S3-AP-Modus).
+        "false",
+#else
+        net_is_ap_mode() ? "true" : "false",
+#endif
+        net_hostname(), wb_json,
         active_src,
         us.stick_connected ? "true" : "false",
         us.boot_done       ? "true" : "false",
@@ -697,7 +708,8 @@ static esp_err_t h_wifi_reset(httpd_req_t *req)
     }
     httpd_resp_set_type(req, "application/json");
 #ifdef RFNETHM_WIFI_JUMPER_GPIO
-    // P4-NANO: Ethernet bleibt der Hauptweg, kein AP-Mode — kein Neustart.
+    // P4-NANO: Ethernet bleibt der Hauptweg, kein Neustart.  Ist WLAN an,
+    // startet net_wifi_backup.c ohne Zugangsdaten den Captive-AP.
     return httpd_resp_sendstr(req, "{\"reset\":true,\"reboot\":false}");
 #else
     httpd_resp_send(req, "{\"reset\":true,\"reboot\":true}", 28);
@@ -922,7 +934,23 @@ static esp_err_t h_captive_redirect(httpd_req_t *req)
 {
     char loc[64];
     // Im AP-Mode immer auf 192.168.4.1, sonst auf die STA-IP.
-    snprintf(loc, sizeof(loc), "http://%s/", net_ip_str());
+    const char *host = net_ip_str();
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+    // NANO: Ethernet und AP laufen parallel.  Wer über den AP kommt, wird auf
+    // die AP-Adresse geschickt, alle anderen auf die Ethernet-/WLAN-Adresse.
+    if (net_is_ap_mode()) {
+        struct sockaddr_in6 la;
+        socklen_t ll = sizeof(la);
+        int fd = httpd_req_to_sockfd(req);
+        if (getsockname(fd, (struct sockaddr *)&la, &ll) == 0) {
+            uint32_t ip = 0;
+            if (la.sin6_family == AF_INET) ip = ((struct sockaddr_in *)&la)->sin_addr.s_addr;
+            else if (la.sin6_family == AF_INET6) memcpy(&ip, &la.sin6_addr.un.u32_addr[3], 4);
+            if (ip == inet_addr("192.168.4.1")) host = "192.168.4.1";
+        }
+    }
+#endif
+    snprintf(loc, sizeof(loc), "http://%s/", host);
     httpd_resp_set_status(req, "302 Found");
     httpd_resp_set_hdr(req, "Location", loc);
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -1215,6 +1243,14 @@ static esp_err_t h_coredump_delete(httpd_req_t *req)
 
 static esp_err_t h_update_check(httpd_req_t *req)
 {
+#if CONFIG_IDF_TARGET_ESP32P4
+    // Der Webflasher-Server hat nur S3-Images; auf den P4-Zielen gibt es
+    // nichts zu prüfen.  Die WebUI blendet das Update-Badge dann aus.
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, "{\"state\":\"disabled\",\"update_available\":false,"
+                                   "\"reason\":\"no images for esp32p4\"}");
+#endif
     bool refresh = false;
     if (req->method == HTTP_POST) {
         refresh = true;

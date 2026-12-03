@@ -181,9 +181,9 @@ const char *net_ssid(void)
 }
 esp_err_t net_persist_creds(const char *ssid, const char *psk) { return wifi_backup_persist_creds(ssid, psk); }
 void net_set_external_control(bool on) { (void)on; }
-esp_err_t net_start_softap(void) { return ESP_ERR_NOT_SUPPORTED; }
-bool net_is_ap_mode(void) { return false; }
-const char *net_ap_ssid(void) { return ""; }
+esp_err_t net_start_softap(void) { return ESP_ERR_NOT_SUPPORTED; }   // AP steuert net_wifi_backup.c
+bool net_is_ap_mode(void) { return wifi_backup_ap_active(); }
+const char *net_ap_ssid(void) { return wifi_backup_ap_active() ? wifi_backup_ap_ssid() : ""; }
 const char *net_hostname(void) { return s_host[0] ? s_host : "rfnethm"; }
 esp_err_t net_scan(net_scan_entry_t *out, size_t cap, size_t *got) { return wifi_backup_scan(out, cap, got); }
 esp_err_t net_clear_creds(void) { return wifi_backup_clear_creds(); }

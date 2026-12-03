@@ -83,7 +83,8 @@ function setNetMode(ap) {
 function setNetLinks(net) {
   const el = $("st-net-mode");
   const eth = !!net.eth_ip, wifi = !!(net.wifi_backup && net.wifi_backup.up);
-  const txt = [eth && "ETH", wifi && "WIFI"].filter(Boolean).join(" + ");
+  const ap = !!(net.wifi_backup && net.wifi_backup.ap);
+  const txt = [eth && "ETH", wifi && "WIFI", ap && "AP"].filter(Boolean).join(" + ");
   el.classList.remove("sta", "ap");
   el.classList.add(txt ? "sta" : "ap");
   el.textContent = txt || "offline";
@@ -384,12 +385,13 @@ function updateWifiBackup(wb, current = true) {
     : "Wifi über den ESP32-C6 ein-/ausschalten (gespeichert)";
   // "ein"/"aus"; Zwischenzustände (verbindet, keine Zugangsdaten …) dahinter.
   let st = wb.enabled ? "ein" : "aus";
-  if (wb.enabled && !wb.up && wb.state) st += " · " + wb.state;
+  if (wb.enabled && wb.ap) st += " · Captive-AP „" + (wb.ap_ssid || "") + "“";
+  else if (wb.enabled && !wb.up && wb.state) st += " · " + wb.state;
   if (wb.jumper) st += " (Jumper)";
   $("wb-state").textContent = st;
   $("btn-wifi-cfg").disabled = !wb.enabled;
   $("btn-wifi-cfg").title = wb.enabled ? "" : "Erst Wifi einschalten";
-  // Modal: kein Reboot, kein AP-Mode auf dem NANO
+  // Modal: kein Reboot; ohne Zugangsdaten startet der Captive-AP sofort
   $("btn-wifi-connect").textContent = "Speichern + verbinden";
   $("btn-wifi-reset").textContent   = "Zugangsdaten löschen";
   $("wifi-ap-hint").hidden = true;
@@ -560,7 +562,9 @@ async function resetWifi() {
     const r = await fetch("/api/wifi/reset", { method: "POST" });
     if (!r.ok) throw new Error("HTTP " + r.status);
     msg.className = "modal-msg ok";
-    msg.textContent = wbInfo ? "Zugangsdaten gelöscht" : "Creds gelöscht — Reboot in den AP-Mode…";
+    msg.textContent = wbInfo
+      ? (wbInfo.enabled ? "Zugangsdaten gelöscht — Captive-AP startet" : "Zugangsdaten gelöscht")
+      : "Creds gelöscht — Reboot in den AP-Mode…";
     if (wbInfo) tick();
   } catch (e) {
     msg.className = "modal-msg error";

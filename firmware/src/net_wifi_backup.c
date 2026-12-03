@@ -11,6 +11,8 @@
 #include <string.h>
 #include <stdatomic.h>
 
+#include "lwip/sockets.h"
+
 #include "driver/gpio.h"
 #include "esp_event.h"
 #include "esp_hosted.h"
@@ -46,6 +48,12 @@ static const char *TAG = "net-wifi";
 
 #define BIT_SCAN_DONE BIT0
 
+// Captive-AP: läuft, solange WLAN an ist und keine Zugangsdaten gespeichert
+// sind.  Nach erfolgreicher STA-Verbindung bleibt er noch AP_LINGER_MS an,
+// damit der Browser im AP die neue Adresse noch angezeigt bekommt.
+#define AP_LINGER_MS        30000
+#define AP_IP               "192.168.4.1"
+
 typedef enum {
     WB_OFF = 0,        // weder Jumper noch Schalter
     WB_STARTING,       // C6/esp_hosted wird hochgefahren
@@ -68,6 +76,11 @@ static char          s_ssid[33];
 static char          s_pass[65];
 static char          s_host[32];
 static esp_netif_t  *s_sta;
+static esp_netif_t  *s_ap_netif;
+static atomic_bool   s_ap;              // Captive-AP aktiv
+static char          s_ap_ssid[33];     // "RFNetHM XXXX"
+static uint32_t      s_up_since_ms;     // STA verbunden seit (für AP_LINGER_MS)
+static TaskHandle_t  s_dns_task;
 static EventGroupHandle_t s_eg;
 static SemaphoreHandle_t  s_mux;        // schützt Zugangsdaten + WiFi-Aufrufe
 static TaskHandle_t  s_task;
@@ -162,6 +175,7 @@ static void event_cb(void *arg, esp_event_base_t base, int32_t id, void *data)
         const ip_event_got_ip_t *ev = data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
         s_up = true;
+        s_up_since_ms = (uint32_t)(esp_timer_get_time() / 1000);
         s_state = WB_CONNECTED;
         net_eth_route_first();   // Antworten an die CCU weiter über Ethernet
         diagnostics_wifi(true, 0);
@@ -193,6 +207,13 @@ static esp_err_t stack_init_once(void)
     s_sta = esp_netif_create_wifi(WIFI_IF_STA, &base);
     esp_err_t err = s_sta ? esp_wifi_set_default_wifi_sta_handlers() : ESP_ERR_NO_MEM;
     if (err == ESP_OK && s_host[0]) esp_netif_set_hostname(s_sta, s_host);
+    if (err == ESP_OK) {
+        // Captive-AP-Schnittstelle (192.168.4.1/24, DHCP-Server), wie beim S3.
+        esp_netif_inherent_config_t apbase = ESP_NETIF_INHERENT_DEFAULT_WIFI_AP();
+        apbase.route_prio = 1;
+        s_ap_netif = esp_netif_create_wifi(WIFI_IF_AP, &apbase);
+        err = s_ap_netif ? esp_wifi_set_default_wifi_ap_handlers() : ESP_ERR_NO_MEM;
+    }
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     if (err == ESP_OK) err = esp_wifi_init(&cfg);
@@ -217,12 +238,87 @@ static esp_err_t stack_init_once(void)
     return ESP_OK;
 }
 
+// ─── Captive-AP ─────────────────────────────────────────────────────────
+
+// Minimaler DNS-Responder: jede Anfrage im AP-Netz bekommt 192.168.4.1, damit
+// Handys und Laptops die WebUI als Captive-Portal öffnen.  Bindet nur an die
+// AP-Adresse; über Ethernet antwortet er nicht.
+static void captive_dns_task(void *arg)
+{
+    (void)arg;
+    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(53) };
+    a.sin_addr.s_addr = inet_addr(AP_IP);
+    if (sock < 0 || bind(sock, (struct sockaddr *)&a, sizeof(a)) < 0) {
+        ESP_LOGE(TAG, "captive DNS: socket/bind fehlgeschlagen");
+        if (sock >= 0) close(sock);
+        s_dns_task = NULL;
+        vTaskDelete(NULL);
+        return;
+    }
+    uint8_t buf[256];
+    while (true) {
+        struct sockaddr_in src;
+        socklen_t sl = sizeof(src);
+        int n = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&src, &sl);
+        if (n < 12 || !s_ap) continue;
+        int p = 12;
+        while (p < n && buf[p] != 0) {
+            if (buf[p] >= 0xc0) { p += 2; goto qtype; }
+            p += 1 + buf[p];
+        }
+        if (p >= n) continue;
+        p++;
+qtype:
+        p += 4;                                 // QTYPE + QCLASS
+        if (p > n || p + 16 > (int)sizeof(buf)) continue;
+        buf[2] = 0x84; buf[3] = 0x80;           // Antwort, AA, RA
+        buf[6] = 0; buf[7] = 1;                 // ANCOUNT = 1
+        buf[8] = buf[9] = buf[10] = buf[11] = 0;
+        const uint8_t ans[16] = { 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 168, 4, 1 };
+        memcpy(buf + p, ans, sizeof(ans));
+        sendto(sock, buf, p + sizeof(ans), 0, (struct sockaddr *)&src, sl);
+    }
+}
+
+static void ap_start(void)
+{
+    if (s_ap) return;
+    wifi_config_t apc = { 0 };
+    size_t l = strlen(s_ap_ssid);
+    memcpy(apc.ap.ssid, s_ap_ssid, l);
+    apc.ap.ssid_len        = l;
+    apc.ap.channel         = 6;
+    apc.ap.authmode        = WIFI_AUTH_OPEN;   // offen, wie der Captive-AP des S3
+    apc.ap.max_connection  = 4;
+    apc.ap.beacon_interval = 100;
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_AP, &apc);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Captive-AP: %s", esp_err_to_name(err));
+        return;
+    }
+    s_ap = true;
+    net_eth_route_first();
+    if (!s_dns_task) xTaskCreate(captive_dns_task, "wb_dns", 3072, NULL, 4, &s_dns_task);
+    ESP_LOGW(TAG, "Captive-AP '%s' an (" AP_IP ") — Zugangsdaten über die WebUI setzen", s_ap_ssid);
+}
+
+static void ap_stop(const char *why)
+{
+    if (!s_ap) return;
+    s_ap = false;
+    if (s_running) esp_wifi_set_mode(WIFI_MODE_STA);
+    ESP_LOGI(TAG, "Captive-AP aus (%s)", why);
+}
+
 static void wifi_on(const char *why)
 {
     ESP_LOGI(TAG, "WLAN-Reserve an (%s)", why);
     esp_err_t err = stack_init_once();
     if (err == ESP_OK) {
         if (s_ssid[0]) apply_sta_config();
+        else esp_wifi_set_mode(WIFI_MODE_STA);   // AP setzt der Task bei Bedarf
         err = esp_wifi_start();
         if (err == ESP_OK) esp_wifi_set_ps(WIFI_PS_NONE);
     }
@@ -241,6 +337,7 @@ static void wifi_on(const char *why)
 static void wifi_off(const char *why)
 {
     ESP_LOGI(TAG, "WLAN-Reserve aus (%s)", why);
+    ap_stop("WLAN aus");
     s_running = false;
     if (s_stack_ready) esp_wifi_stop();
     s_up = false;
@@ -285,6 +382,14 @@ static void wifi_backup_task(void *arg)
             wifi_off(s_stack_ready ? "C6 bleibt bis zum Neustart initialisiert" : "");
         }
 
+        // Captive-AP: an ohne Zugangsdaten, aus nach erfolgreicher Verbindung.
+        if (s_running && !s_ssid[0]) {
+            ap_start();
+        } else if (s_ap && s_up &&
+                   (uint32_t)(esp_timer_get_time() / 1000) - s_up_since_ms >= AP_LINGER_MS) {
+            ap_stop("mit dem WLAN verbunden");
+        }
+
         // Verbindung halten (Backoff 5 s → 60 s).
         if (s_running && s_sta_started && s_ssid[0] && !s_up) {
             uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
@@ -312,6 +417,9 @@ static void wifi_backup_task(void *arg)
 void wifi_backup_init(const char *hostname)
 {
     snprintf(s_host, sizeof(s_host), "%s", hostname ? hostname : "");
+    // "rfnethm-B65E" → "RFNetHM B65E" (gleiches Schema wie der S3-AP)
+    const char *dash = strrchr(s_host, '-');
+    snprintf(s_ap_ssid, sizeof(s_ap_ssid), "RFNetHM %s", dash ? dash + 1 : "P4");
     load_creds();
     s_switch = load_switch();
     jumper_gpio_init();
@@ -330,6 +438,8 @@ bool wifi_backup_jumper(void)     { return s_jumper; }
 bool wifi_backup_switch(void)     { return s_switch; }
 bool wifi_backup_enabled(void)    { return s_jumper || s_switch; }
 bool wifi_backup_connected(void)  { return s_up; }
+bool wifi_backup_ap_active(void)  { return s_ap; }
+const char *wifi_backup_ap_ssid(void) { return s_ap_ssid; }
 const char *wifi_backup_ip(void)  { return s_ip; }
 const char *wifi_backup_ssid(void){ return s_ssid; }
 
@@ -338,7 +448,7 @@ const char *wifi_backup_state(void)
     switch ((wb_state_t)s_state) {
     case WB_OFF:        return "aus";
     case WB_STARTING:   return "startet";
-    case WB_NO_CREDS:   return "keine Zugangsdaten";
+    case WB_NO_CREDS:   return s_ap ? "Captive-AP" : "keine Zugangsdaten";
     case WB_CONNECTING: return "verbindet";
     case WB_CONNECTED:  return "verbunden";
     case WB_FAILED:     return "Fehler (C6)";
@@ -412,7 +522,8 @@ esp_err_t wifi_backup_clear_creds(void)
         s_state = WB_NO_CREDS;
     }
     xSemaphoreGive(s_mux);
-    ESP_LOGW(TAG, "Zugangsdaten gelöscht");
+    ESP_LOGW(TAG, "Zugangsdaten gelöscht%s", s_running ? " — Captive-AP startet" : "");
+    if (s_task) xTaskNotifyGive(s_task);
     return ESP_OK;
 }
 
