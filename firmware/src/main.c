@@ -89,7 +89,12 @@ static void source_supervisor_task(void *arg)
         // umschaltet).
         source_t *cur = bridge_get_source();
         sink_hbrfeth_stats_t hb; sink_hbrfeth_get_stats(&hb);
-        diagnostics_runtime_progress(net_is_connected(), source_ready(cur), hb.started_clients>0);
+        // CCU verbunden = ein Client auf einem der Host-Wege: HB-RF-ETH
+        // (gestartet), HMUARTLGW oder roher TCP-Strom (2329).
+        sink_tcp_stats_t ts; sink_tcp_get_stats(&ts);
+        sink_hmuartlgw_legacy_stats_t ls; sink_hmuartlgw_legacy_get_stats(&ls);
+        bool ccu = hb.started_clients > 0 || ts.active_clients > 0 || ls.active_clients > 0;
+        diagnostics_runtime_progress(net_is_connected(), source_ready(cur), ccu);
 
 
         // Flash-Lock-Schutz: wenn UART mid-flash, einfach nichts machen.

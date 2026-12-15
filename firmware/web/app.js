@@ -169,6 +169,8 @@ async function tick() {
     $("usb-tag").textContent   = j.usb.tag || "—";
     $("usb-carrier").textContent = j.usb.connected && typeof j.usb.carrier_sense_percent === "number"
       ? j.usb.carrier_sense_percent.toLocaleString("de-DE", { maximumFractionDigits: 1 }) + " %" : "—";
+    $("usb-duty").textContent = j.usb.connected && typeof j.usb.duty_cycle_percent === "number"
+      ? j.usb.duty_cycle_percent.toLocaleString("de-DE", { maximumFractionDigits: 1 }) + " %" : "—";
     $("usb-frames").textContent = j.usb.frames_ok;
     $("usb-crc").textContent    = j.usb.crc_err;
     $("usb-trunc").textContent  = j.usb.trunc;

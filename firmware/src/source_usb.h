@@ -19,6 +19,7 @@ source_t *source_usb_init(void);
 // gesehen hat (debug-only).  Bei keiner aktiven Verbindung == 0.
 typedef struct {
     int      carrier_sense_raw; // -1 unknown; raw units are 0.5 percent
+    int      duty_cycle_raw;    // -1 unknown; raw units are 0.5 percent
     uint32_t frames_ok;
     uint32_t frames_crc_err;
     uint32_t frames_truncated;

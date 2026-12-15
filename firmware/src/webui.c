@@ -331,6 +331,9 @@ static esp_err_t h_status(httpd_req_t *req)
     char carrier_percent[24]="null";
     if(us.stick_connected && us.carrier_sense_raw>=0)
         snprintf(carrier_percent,sizeof(carrier_percent),"%d.%d",us.carrier_sense_raw/2,(us.carrier_sense_raw%2)*5);
+    char duty_percent[24]="null";
+    if(us.stick_connected && us.duty_cycle_raw>=0)
+        snprintf(duty_percent,sizeof(duty_percent),"%d.%d",us.duty_cycle_raw/2,(us.duty_cycle_raw%2)*5);
     // P4-NANO: Zustand der WLAN-Reserve als net.wifi_backup.  Fehlt das
     // Feld (S3, DEV-KIT), zeigt die WebUI das bisherige WLAN-Verhalten.
     char wb_json[448] = "";
@@ -366,7 +369,7 @@ static esp_err_t h_status(httpd_req_t *req)
                   "\"ap\":%s,\"host\":\"%s\"%s},"
           "\"src\":{\"active\":\"%s\"},"
           "\"usb\":{\"connected\":%s,\"boot\":%s,\"tag\":\"%s\","
-                  "\"carrier_sense_percent\":%s,\"frames_ok\":%u,\"crc_err\":%u,\"trunc\":%u,\"skip\":%u},"
+                  "\"carrier_sense_percent\":%s,\"duty_cycle_percent\":%s,\"frames_ok\":%u,\"crc_err\":%u,\"trunc\":%u,\"skip\":%u},"
           "\"uart\":{\"present\":%s,\"boot\":%s,\"flash_lock\":%s,\"tag\":\"%s\","
                    "\"frames_ok\":%u,\"crc_err\":%u,\"trunc\":%u,\"skip\":%u},"
           "\"br\":{\"sinks\":%u,\"rx_bytes\":%u,\"rx_pumps\":%u,"
@@ -406,7 +409,7 @@ static esp_err_t h_status(httpd_req_t *req)
         active_src,
         us.stick_connected ? "true" : "false",
         us.boot_done       ? "true" : "false",
-        usb_tag_esc, carrier_percent,
+        usb_tag_esc, carrier_percent, duty_percent,
         (unsigned)us.frames_ok, (unsigned)us.frames_crc_err,
         (unsigned)us.frames_truncated, (unsigned)us.bytes_skipped,
         uts.module_present ? "true" : "false",

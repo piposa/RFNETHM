@@ -22,12 +22,22 @@ int main(void)
     carrier_sense_rx(&s,HMU_DST_HMIP,1,full,3);assert(atomic_load(&s.raw)==5);
     carrier_sense_rx(&s,HMU_DST_APP,1,zero,3);assert(atomic_load(&s.raw)==0);
     carrier_sense_rx(&s,HMU_DST_APP,1,full,3);assert(atomic_load(&s.raw)==200);
-    carrier_sense_reset(&s);assert(atomic_load(&s.raw)==-1);
+    // Duty Cycle: reply to a tracked GetDutyCycle (0x03) updates duty, not Carrier Sense.
+    const uint8_t duty_reply[]={4,1,6};
+    assert(atomic_load(&s.duty)==-1);
+    carrier_sense_rx(&s,HMU_DST_APP,3,duty_reply,3);assert(atomic_load(&s.duty)==-1);
+    tx(&s,3,3);carrier_sense_rx(&s,HMU_DST_APP,3,duty_reply,3);
+    assert(atomic_load(&s.duty)==6);assert(atomic_load(&s.raw)==200);
+    // Counter reuse: a later carrier query on the same counter takes over.
+    tx(&s,3,3);tx(&s,3,10);carrier_sense_rx(&s,HMU_DST_APP,3,reply,3);
+    assert(atomic_load(&s.raw)==19);assert(atomic_load(&s.duty)==6);
+    carrier_sense_rx(&s,HMU_DST_APP,1,full,3);
+    carrier_sense_reset(&s);assert(atomic_load(&s.raw)==-1);assert(atomic_load(&s.duty)==-1);
     // Corrupt RX frames never reach observation through the USB decoder.
     hmu_decoder_t decoder;hmu_decoder_init(&decoder,rx,&s);
     uint8_t wire[32];int n=hmu_frame_encode(HMU_DST_APP,1,event,3,wire,sizeof(wire));
     wire[n-1]^=1;hmu_decoder_feed(&decoder,wire,n);assert(atomic_load(&s.raw)==-1);
     n=hmu_frame_encode(HMU_DST_APP,1,event,3,wire,sizeof(wire));hmu_decoder_feed(&decoder,wire,n);
     assert(atomic_load(&s.raw)==5); // 2.5 percent, zero and 100 percent are distinct from unknown.
-    puts("PASS: real events and matched query replies; counter reuse, CRC, reset, unknown and 0.5 percent precision");
+    puts("PASS: real events and matched query replies (carrier + duty cycle); counter reuse, CRC, reset, unknown and 0.5 percent precision");
 }

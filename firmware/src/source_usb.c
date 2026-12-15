@@ -651,6 +651,7 @@ void source_usb_get_stats(source_usb_stats_t *out)
 {
     if (!out) return;
     out->carrier_sense_raw = S.stick_connected ? atomic_load(&S.carrier.raw) : -1;
+    out->duty_cycle_raw    = S.stick_connected ? atomic_load(&S.carrier.duty) : -1;
     out->frames_ok        = S.decoder.frames_ok;
     out->frames_crc_err   = S.decoder.frames_crc_err;
     out->frames_truncated = S.decoder.frames_truncated;
