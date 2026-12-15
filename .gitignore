@@ -8,6 +8,7 @@ firmware/build-esp32p4/
 sdkconfig*
 !sdkconfig.defaults
 !sdkconfig.p4.defaults
+!sdkconfig.p4nano.defaults
 managed_components/
 dependencies.lock
 compile_commands.json

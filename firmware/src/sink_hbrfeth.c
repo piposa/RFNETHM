@@ -48,6 +48,9 @@ typedef struct {
     uint8_t   tx_counter;  // our outgoing counter
     int64_t   last_rx_us;
     bool      inherited;   // slot took over an evicted same-IP session
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+    uint32_t  local_ip;    // P4-NANO: lokale Ziel-IP der CCU (network-byte-order)
+#endif
 } hb_client_t;
 
 static struct {
@@ -433,9 +436,26 @@ static void rx_task(void *arg)
     uint8_t buf[1500];
     struct sockaddr_in src;
     socklen_t srclen;
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+    // P4-NANO: Ziel-IP jedes Pakets mitlesen (Ethernet oder WLAN).
+    int one = 1;
+    if (setsockopt(s, IPPROTO_IP, IP_PKTINFO, &one, sizeof(one)) < 0)
+        ESP_LOGW(TAG, "IP_PKTINFO errno=%d", errno);
+    union { struct cmsghdr h; uint8_t b[CMSG_SPACE(sizeof(struct in_pktinfo))]; } cbuf;
+#endif
     while (1) {
         srclen = sizeof(src);
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+        struct iovec iov = { .iov_base = buf, .iov_len = sizeof(buf) };
+        struct msghdr msg = {
+            .msg_name = &src, .msg_namelen = srclen,
+            .msg_iov = &iov, .msg_iovlen = 1,
+            .msg_control = &cbuf, .msg_controllen = sizeof(cbuf),
+        };
+        int n = recvmsg(s, &msg, 0);
+#else
         int n = recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *)&src, &srclen);
+#endif
         if (n < 0) {
             if (errno == EINTR) continue;
             ESP_LOGW(TAG, "recvfrom errno=%d", errno);
@@ -443,6 +463,22 @@ static void rx_task(void *arg)
             continue;
         }
         handle_packet(buf, (size_t)n, src.sin_addr.s_addr, ntohs(src.sin_port));
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+        uint32_t dst_ip = 0;
+        for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
+            if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_PKTINFO) {
+                struct in_pktinfo pi;
+                memcpy(&pi, CMSG_DATA(cm), sizeof(pi));
+                dst_ip = pi.ipi_addr.s_addr;
+            }
+        }
+        if (dst_ip) {
+            xSemaphoreTake(S.mtx, portMAX_DELAY);
+            hb_client_t *c = find(src.sin_addr.s_addr, ntohs(src.sin_port));
+            if (c) c->local_ip = dst_ip;
+            xSemaphoreGive(S.mtx);
+        }
+#endif
     }
 }
 
@@ -583,6 +619,19 @@ sink_t *sink_hbrfeth_init(uint16_t port)
         ESP_LOGW(TAG, "TEST MODE: Carrier Sense to CCU forced to %d percent", RFNETHM_CARRIER_SENSE_OVERRIDE);
     return &S.self;
 }
+
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+uint32_t sink_hbrfeth_ccu_local_ip(void)
+{
+    uint32_t ip = 0;
+    if (!S.mtx) return 0;
+    xSemaphoreTake(S.mtx, portMAX_DELAY);
+    for (int i = 0; i < SINK_HBRFETH_MAX_CLIENTS && !ip; i++)
+        if (S.clients[i].connected) ip = S.clients[i].local_ip;
+    xSemaphoreGive(S.mtx);
+    return ip;
+}
+#endif
 
 void sink_hbrfeth_get_stats(sink_hbrfeth_stats_t *out)
 {

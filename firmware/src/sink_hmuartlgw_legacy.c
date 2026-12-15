@@ -7,6 +7,7 @@
 #include "source_usb.h"
 #include "source_uart.h"
 
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -100,6 +101,9 @@ typedef struct {
     hmu_decoder_t       dec;
     esp_timer_handle_t  hello_timer;
     bool                hello_repeating;
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+    uint32_t            local_ip;   // P4-NANO: lokale IP der Verbindung
+#endif
 } hmu_client_t;
 
 // Pending-ACK-Tracking (Phase B): wenn FHEM ein APP_SEND schickt, packagen
@@ -873,6 +877,12 @@ static void accept_task(void *arg)
         c->port   = ntohs(src.sin_port);
         c->active = true;
         c->host   = HOST_AWAITING_PROBE;
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+        {
+            struct sockaddr_in la; socklen_t ll = sizeof(la);
+            if (getsockname(fd, (struct sockaddr *)&la, &ll) == 0) c->local_ip = la.sin_addr.s_addr;
+        }
+#endif
         S.stats.total_accepts++;
         S.stats.active_clients++;
         xSemaphoreGive(S.mtx);
@@ -951,7 +961,13 @@ static const struct sink_ops s_ops = {
 static void init_identity_from_mac(void)
 {
     uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+#if CONFIG_IDF_TARGET_ESP32P4
+    // Der P4 hat kein internes WLAN (ESP_MAC_WIFI_STA → "mac type is
+    // incorrect", HMID 000000); die Ethernet-MAC ist dort die Geräte-MAC.
+    esp_read_mac(mac, ESP_MAC_ETH);
+#else
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);   // S3: unverändert, HMID bleibt stabil
+#endif
     // HMID: letzte 3 Bytes der MAC (eindeutig pro Gerät, nicht 0xCAFE42-Stub).
     S.hmid[0] = mac[3];
     S.hmid[1] = mac[4];
@@ -1010,6 +1026,19 @@ sink_t *sink_hmuartlgw_legacy_init(uint16_t port)
     xTaskCreate(accept_task, "hmu-acc", 4096, NULL, 5, NULL);
     return &S.self;
 }
+
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+uint32_t sink_hmuartlgw_legacy_ccu_local_ip(void)
+{
+    uint32_t ip = 0;
+    if (!S.mtx) return 0;
+    xSemaphoreTake(S.mtx, portMAX_DELAY);
+    for (int i = 0; i < SINK_HMUARTLGW_LEGACY_MAX_CLIENTS && !ip; i++)
+        if (S.clients[i].active) ip = S.clients[i].local_ip;
+    xSemaphoreGive(S.mtx);
+    return ip;
+}
+#endif
 
 void sink_hmuartlgw_legacy_get_stats(sink_hmuartlgw_legacy_stats_t *out)
 {

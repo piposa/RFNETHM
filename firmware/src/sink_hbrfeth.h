@@ -58,4 +58,10 @@ typedef struct {
 
 void sink_hbrfeth_get_stats(sink_hbrfeth_stats_t *out);
 
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+// P4-NANO: lokale IP (network-byte-order), an die die verbundene CCU sendet;
+// 0 = kein Client.
+uint32_t sink_hbrfeth_ccu_local_ip(void);
+#endif
+
 #endif // RFNETHM_SINK_HBRFETH_H

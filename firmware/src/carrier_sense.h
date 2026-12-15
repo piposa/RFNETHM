@@ -5,8 +5,9 @@
 #include <stdatomic.h>
 typedef struct {
     hmu_decoder_t tx;
-    atomic_bool query[256];
-    atomic_int raw; // -1 until a real stick measurement is received
+    atomic_uchar query[256]; // per APP counter: 0 none, 1 GetCarrierSense (0x0a), 2 GetDutyCycle (0x03)
+    atomic_int raw;  // Carrier Sense; -1 until a real stick measurement is received
+    atomic_int duty; // Duty Cycle (reply to 0x03); -1 until received; raw units 0.5 percent
 } carrier_sense_t;
 void carrier_sense_init(carrier_sense_t *s);
 // TX/reset calls are serialized by the USB TX mutex; RX only uses atomics.

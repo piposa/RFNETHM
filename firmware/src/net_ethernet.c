@@ -2,6 +2,12 @@
 // Ethernet-only network backend for the Waveshare ESP32-P4-Module-DEV-KIT.
 
 #include "net.h"
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+#include "net_wifi_backup.h"   // P4-NANO: WLAN-Reserve über den ESP32-C6
+#include "esp_netif.h"
+#include "lwip/netif.h"
+#include "esp_netif_net_stack.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -56,6 +62,9 @@ static void net_event_handler(void *arg, esp_event_base_t base,
         s_connected = true;
         xEventGroupSetBits(s_events, ETH_GOT_IP);
         ESP_LOGI(TAG, "Ethernet got IPv4: %s", s_ip);
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+        net_eth_route_first();
+#endif
     }
 }
 
@@ -125,9 +134,13 @@ esp_err_t net_init(void)
                         "Register IP handler failed");
     ESP_RETURN_ON_ERROR(esp_eth_start(s_eth), TAG, "Start Ethernet failed");
     ESP_LOGI(TAG, "Ethernet started; waiting for DHCP on RJ45");
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+    wifi_backup_init(s_host);
+#endif
     return ESP_OK;
 }
 
+#ifndef RFNETHM_WIFI_JUMPER_GPIO
 bool net_is_connected(void) { return s_connected; }
 const char *net_ip_str(void) { return s_ip; }
 const char *net_ssid(void) { return "Ethernet"; }
@@ -142,3 +155,67 @@ esp_err_t net_scan(net_scan_entry_t *out, size_t cap, size_t *got)
 { (void)out; (void)cap; if (got) *got = 0; return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t net_clear_creds(void) { return ESP_ERR_NOT_SUPPORTED; }
 bool net_has_creds(void) { return false; }
+#else
+// P4-NANO: Ethernet ist der Hauptweg, WLAN (C6) nur Reserve per Jumper.
+bool net_is_connected(void) { return s_connected || wifi_backup_connected(); }
+const char *net_ip_str(void)
+{
+    if (s_connected) return s_ip;
+    if (wifi_backup_connected()) return wifi_backup_ip();
+    return s_ip;
+}
+const char *net_ssid(void)
+{
+    // Wird in der WebUI als "SSID …" angezeigt: aktiver Weg plus Reserve-Status.
+    static char buf[96];
+    if (s_connected)
+        snprintf(buf, sizeof(buf), "Ethernet · WLAN-Reserve %s%s%s",
+                 wifi_backup_state(),
+                 wifi_backup_connected() ? " " : "",
+                 wifi_backup_connected() ? wifi_backup_ip() : "");
+    else if (wifi_backup_connected())
+        snprintf(buf, sizeof(buf), "WLAN %s (Ethernet ohne Link)", wifi_backup_ssid());
+    else
+        snprintf(buf, sizeof(buf), "Ethernet ohne Link · WLAN-Reserve %s", wifi_backup_state());
+    return buf;
+}
+esp_err_t net_persist_creds(const char *ssid, const char *psk) { return wifi_backup_persist_creds(ssid, psk); }
+void net_set_external_control(bool on) { (void)on; }
+esp_err_t net_start_softap(void) { return ESP_ERR_NOT_SUPPORTED; }   // AP steuert net_wifi_backup.c
+bool net_is_ap_mode(void) { return wifi_backup_ap_active(); }
+const char *net_ap_ssid(void) { return wifi_backup_ap_active() ? wifi_backup_ap_ssid() : ""; }
+const char *net_hostname(void) { return s_host[0] ? s_host : "rfnethm"; }
+esp_err_t net_scan(net_scan_entry_t *out, size_t cap, size_t *got) { return wifi_backup_scan(out, cap, got); }
+esp_err_t net_clear_creds(void) { return wifi_backup_clear_creds(); }
+bool net_has_creds(void) { return wifi_backup_has_creds(); }
+const char *net_eth_ip(void) { return s_connected ? s_ip : ""; }
+
+// Ethernet und Wifi liegen meist im selben Subnetz.  lwIP schickt Pakete an
+// eine Adresse im eigenen Subnetz über die ERSTE passende Schnittstelle der
+// netif-Liste, und neue Schnittstellen landen vorn: Nach dem Start von Wifi
+// gingen die Antworten an die CCU sonst über Wifi mit Absender = Wifi-IP
+// raus (HB-RF-ETH bindet auf INADDR_ANY, route_prio gilt nur für die
+// Default-Route) — die CCU verwirft sie, die Verbindung bricht ab.
+// Deshalb Ethernet an den Listenanfang.  Ohne Link überspringt lwIP die
+// Schnittstelle, dann übernimmt Wifi.
+static esp_err_t eth_first_cb(void *ctx)
+{
+    (void)ctx;
+    struct netif *eth = s_netif ? esp_netif_get_netif_impl(s_netif) : NULL;
+    if (!eth || netif_list == eth) return ESP_OK;
+    for (struct netif **pp = &netif_list; *pp; pp = &(*pp)->next) {
+        if (*pp == eth) {
+            *pp = eth->next;
+            eth->next = netif_list;
+            netif_list = eth;
+            ESP_LOGI(TAG, "Ethernet hat Vorrang vor Wifi im lokalen Netz");
+            break;
+        }
+    }
+    return ESP_OK;
+}
+void net_eth_route_first(void)
+{
+    if (s_netif) esp_netif_tcpip_exec(eth_first_cb, NULL);
+}
+#endif

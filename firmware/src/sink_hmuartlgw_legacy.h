@@ -60,4 +60,9 @@ typedef struct {
 
 void sink_hmuartlgw_legacy_get_stats(sink_hmuartlgw_legacy_stats_t *out);
 
+#ifdef RFNETHM_WIFI_JUMPER_GPIO
+// P4-NANO: lokale IP (network-byte-order) der ersten aktiven Verbindung; 0 = keine.
+uint32_t sink_hmuartlgw_legacy_ccu_local_ip(void);
+#endif
+
 #endif // RFNETHM_SINK_HMUARTLGW_LEGACY_H

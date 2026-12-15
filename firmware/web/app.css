@@ -382,6 +382,9 @@ body {
   font-family: 'Consolas','Menlo',monospace;
   margin-bottom: 0.5rem;
 }
+/* hidden-Attribut muss gegen display:flex/grid gewinnen */
+[hidden] { display: none !important; }
+
 .stats-card .stat-row {
   display: flex;
   justify-content: space-between;
@@ -520,6 +523,24 @@ button:disabled {
   transition: background 0.1s, color 0.1s;
 }
 .btn-link:hover { background: var(--primary); color: white; }
+.btn-link:disabled,
+.btn-link:disabled:hover { background: transparent; color: var(--muted); border-color: var(--muted); opacity: 0.6; cursor: not-allowed; }
+/* WLAN-Reserve (nur P4-NANO, per /api/status net.wifi_backup) */
+.modal-check label { display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; font-weight: normal; }
+.modal-check input { width: auto; margin: 0; }
+.wb-switch { display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; }
+.wb-switch input { margin: 0; cursor: inherit; }
+.wb-switch.locked { cursor: not-allowed; }
+/* P4-NANO: Ethernet- und Wifi-IP untereinander; die IP der CCU ist groß */
+.net-ips { margin-bottom: 0.5rem; }
+.net-ip { font-family: 'Consolas','Menlo',monospace; line-height: 1.2; margin-bottom: 0.3rem; }
+.net-ip .sub { display: flex; align-items: center; gap: 0.4rem; }
+.net-ip .ip { font-weight: 600; color: var(--primary-dark); font-size: 1.1rem; white-space: nowrap; }
+.net-ip .lbl { color: var(--muted); font-size: 0.8rem; }
+.net-ip.ccu .ip { font-size: 1.45rem; }
+.net-ip.dim .ip { font-size: 0.95rem; color: var(--muted); font-weight: 500; }
+.net-ip .ccu-tag { font-size: 0.7rem; padding: 0 0.35rem; border-radius: 0.6rem; background: var(--primary); color: white; }
+.net-ip .ip.none { color: var(--muted); font-weight: 500; }
 .net-mode-pill {
   display: inline-block;
   padding: 0.1rem 0.55rem;
