@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>RFNETHM</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2374b836'/%3E%3Ctext x='4' y='42' font-family='Verdana' font-size='22' font-weight='bold' fill='white'%3ERF%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/app.css?v=1">
+<link rel="stylesheet" href="/app.css?v=7">
 <script>
   // Theme bootstrap — läuft synchron im <head> vor dem ersten Paint
   // (FOUC-frei).  Priorität: explizite User-Wahl in localStorage,
@@ -43,6 +43,7 @@
   <div class="tabs">
     <button class="tab active" data-tab="stats" type="button">Stats</button>
     <button class="tab"        data-tab="console" type="button">Debug-Console</button>
+    <button class="tab"        data-tab="settings" type="button" id="tab-btn-settings" hidden>Settings</button>
   </div>
 </nav>
 
@@ -61,6 +62,7 @@
           <div><b>Boot</b><span id="usb-boot">…</span></div>
           <div><b>App-Tag</b><span id="usb-tag">…</span></div>
           <div><b>Carrier Sense</b><span id="usb-carrier" title="Letzter vom Stick empfangener Carrier-Sense-Wert">—</span></div>
+          <div><b>Duty Cycle</b><span id="usb-duty" title="Letzte Duty-Cycle-Antwort des Sticks auf eine Abfrage der CCU">—</span></div>
           <div><b>Frames OK</b><span id="usb-frames">…</span></div>
           <div><b>CRC-Errors</b><span id="usb-crc">…</span></div>
           <div><b>Truncated</b><span id="usb-trunc">…</span></div>
@@ -123,10 +125,18 @@
       </div>
       <div class="card-body">
         <div class="stat-big-ip" id="st-ip">…</div>
+        <div class="net-ips" id="st-ips" hidden></div>
         <small class="stat-sub" id="st-ssid">…</small>
         <div class="stat-row"><span>Status</span><b id="st-net-state">…</b></div>
         <div class="stat-row"><span>Hostname</span><b id="st-host">…</b></div>
         <div class="stat-row"><span>mDNS</span><b><a id="st-mdns-link" class="mdns-link" href="#">…</a></b></div>
+        <div class="stat-row wb-row" id="wb-row" hidden>
+          <span>Wifi</span>
+          <label class="wb-switch" id="wb-switch-label" title="Wifi über den ESP32-C6 ein-/ausschalten (gespeichert)">
+            <input type="checkbox" id="wb-switch">
+            <b id="wb-state">…</b>
+          </label>
+        </div>
         <div class="net-actions">
           <button class="btn-link" id="btn-wifi-cfg" type="button">WiFi konfigurieren…</button>
         </div>
@@ -260,6 +270,115 @@
   </div>
 </main>
 
+<!-- ============== Settings (nur Boards mit /api/display) ============== -->
+<main id="tab-settings" class="container tab-pane">
+  <div class="card settings-card" id="card-display" hidden>
+    <div class="card-header">Display
+      <span id="disp-state" class="rf-state-pill">…</span>
+    </div>
+    <div class="card-body">
+      <label class="set-row" for="disp-enabled">
+        <span><b>Display verwenden</b><small>Aus: das Display wird nicht mehr angesprochen und nicht mehr gesucht.</small></span>
+        <input type="checkbox" class="set-switch" id="disp-enabled" data-key="enabled">
+      </label>
+      <label class="set-row" for="disp-on">
+        <span><b>Anzeige</b><small>Aus: immer dunkel, auch bei Fehlern.</small></span>
+        <input type="checkbox" class="set-switch" id="disp-on" data-key="on" data-needs="enabled">
+      </label>
+      <label class="set-row" for="disp-saver">
+        <span><b>Bildschirmschoner</b><small>Display dunkel, geht nur bei Fehlern an.</small></span>
+        <input type="checkbox" class="set-switch" id="disp-saver" data-key="screensaver" data-needs="enabled">
+      </label>
+      <label class="set-row" for="disp-rotate">
+        <span><b>Um 180° drehen</b></span>
+        <input type="checkbox" class="set-switch" id="disp-rotate" data-key="rotate" data-needs="enabled">
+      </label>
+      <div class="set-row">
+        <label for="disp-standby"><b>Helligkeit Standby</b><small>Normalbetrieb, alles verbunden.</small></label>
+        <span class="set-range"><input type="range" min="1" max="100" id="disp-standby" data-key="bright_standby" data-needs="enabled"><output for="disp-standby">…</output></span>
+      </div>
+      <div class="set-row">
+        <label for="disp-bright"><b>Helligkeit An</b><small>Start, Warten, Update und Fehler.</small></label>
+        <span class="set-range"><input type="range" min="1" max="100" id="disp-bright" data-key="bright_on" data-needs="enabled"><output for="disp-bright">…</output></span>
+      </div>
+      <small class="config-hint">Änderungen gelten sofort und bleiben gespeichert. Beim Verschieben zeigt das Display 3 Sekunden lang die gewählte Helligkeit.</small>
+      <div id="disp-msg" class="config-msg" role="status"></div>
+    </div>
+  </div>
+
+  <div class="card settings-card" id="card-speaker" hidden>
+    <div class="card-header">Lautsprecher
+      <span id="spk-state" class="rf-state-pill">…</span>
+    </div>
+    <div class="card-body">
+      <label class="set-row" for="spk-tones">
+        <span><b>Alarmtöne</b><small>Meldet Stick, Netz oder CCU weg, und wenn alles wieder läuft.</small></span>
+        <input type="checkbox" class="set-switch" id="spk-tones" data-key="tones">
+      </label>
+      <div class="set-row">
+        <label for="spk-tones-vol"><b>Lautstärke Alarmtöne</b></label>
+        <span class="set-range"><input type="range" min="1" max="100" id="spk-tones-vol" data-key="tones_volume" data-needs="tones"><output for="spk-tones-vol">…</output></span>
+      </div>
+      <div class="set-row">
+        <label for="spk-repeat"><b>Alarm wiederholen</b><small>Solange der Fehler besteht.</small></label>
+        <select id="spk-repeat" class="set-field" data-key="repeat_min" data-needs="tones">
+          <option value="0">nie</option>
+          <option value="1">jede Minute</option>
+          <option value="5">alle 5 Minuten</option>
+          <option value="15">alle 15 Minuten</option>
+          <option value="60">jede Stunde</option>
+        </select>
+      </div>
+      <label class="set-row" for="spk-gong">
+        <span><b>Gong</b><small>Töne, die ein CCU-Programm auslöst.</small></span>
+        <input type="checkbox" class="set-switch" id="spk-gong" data-key="gong">
+      </label>
+      <div class="set-row">
+        <label for="spk-gong-vol"><b>Lautstärke Gong</b></label>
+        <span class="set-range"><input type="range" min="1" max="100" id="spk-gong-vol" data-key="gong_volume" data-needs="gong"><output for="spk-gong-vol">…</output></span>
+      </div>
+      <label class="set-row" for="spk-quiet">
+        <span><b>Nachtruhe</b><small id="spk-time">…</small></span>
+        <input type="checkbox" class="set-switch" id="spk-quiet" data-key="quiet">
+      </label>
+      <div class="set-row">
+        <span><b>Zeitraum</b><small>Fehler aus der Nacht werden danach gemeldet, wenn sie noch bestehen.</small></span>
+        <span class="set-times">
+          <input type="time" class="set-field" aria-label="Nachtruhe von" data-key="quiet_from" data-needs="quiet"> bis
+          <input type="time" class="set-field" aria-label="Nachtruhe bis" data-key="quiet_to" data-needs="quiet">
+        </span>
+      </div>
+      <div class="set-row">
+        <label for="spk-sound"><b>Test</b><small>Spielt auch, wenn der Ton oben ausgeschaltet ist.</small></label>
+        <span class="set-times">
+          <select id="spk-sound" class="set-field">
+            <optgroup label="Alarmtöne">
+              <option value="ccu">CCU weg</option>
+              <option value="stick">Stick-Fehler</option>
+              <option value="netz">Netz weg</option>
+              <option value="ok">Alles wieder gut</option>
+            </optgroup>
+            <optgroup label="Gong">
+              <option value="dingdong">dingdong</option>
+              <option value="gong">gong</option>
+              <option value="hinweis">hinweis</option>
+              <option value="alarm">alarm</option>
+            </optgroup>
+          </select>
+          <button type="button" class="btn-secondary" id="spk-test">Abspielen</button>
+        </span>
+      </div>
+      <div class="config-hint">
+        Gong aus einem CCU-Programm (Aktion „Skript“):
+        <code class="set-code" id="spk-example">…</code>
+        <code>sound</code>: dingdong, gong, hinweis, alarm. Optional <code>&amp;repeat=3</code> (1 bis 10)
+        und <code>&amp;night=1</code> (auch in der Nachtruhe, z.&nbsp;B. für Wassermelder).
+      </div>
+      <div id="spk-msg" class="config-msg" role="status"></div>
+    </div>
+  </div>
+</main>
+
 <!-- ============== WiFi-Modal ============== -->
 <div id="wifi-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="wifi-modal-title">
   <div class="modal-card">
@@ -280,7 +399,10 @@
     </div>
     <div class="modal-row">
       <label for="wifi-modal-pass">Passwort</label>
-      <input id="wifi-modal-pass" type="password" autocomplete="new-password" placeholder="leer bei offenem Netz">
+      <input id="wifi-modal-pass" type="password" autocomplete="new-password" placeholder="Passwort">
+    </div>
+    <div class="modal-row modal-check">
+      <label><input type="checkbox" id="wifi-modal-open"> Offenes Netz (kein Passwort)</label>
     </div>
 
     <div class="modal-actions">
@@ -292,10 +414,11 @@
     <div class="modal-actions">
       <button id="btn-wifi-reset" type="button" class="btn-danger">Creds löschen → AP-Mode</button>
     </div>
-    <small class="config-hint">
-      Erzwingt das Captive-AP-Fallback: nach Reboot öffnet das Gerät den
-      offenen AP <code>RFNetHM XXXX</code> (XXXX = letzte 4 Hex-Stellen
-      der Base-MAC). Verbinden, Browser zeigt automatisch die Konfig-Seite.
+    <small class="config-hint" id="wifi-ap-hint">
+      Erzwingt das Captive-AP-Fallback: das Gerät startet neu und öffnet
+      nach ca. 2 Minuten (Improv-Fenster) den offenen AP
+      <code>RFNetHM XXXX</code> (XXXX = letzte 4 Hex-Stellen der Base-MAC).
+      Verbinden, Browser zeigt automatisch die Konfig-Seite.
     </small>
   </div>
 </div>
@@ -307,6 +430,6 @@
   <span id="footer-build">…</span>
 </footer>
 
-<script src="/app.js?v=3"></script>
+<script src="/app.js?v=11"></script>
 </body>
 </html>
