@@ -146,7 +146,8 @@ void oled_render(const oled_model_t *m,uint8_t fb[OLED_FB_SIZE])
         static const char *const names[]={"FEHLER","STICK FEHLER","KEIN NETZ","CCU WEG","FUNK TIMEOUT","SYSTEM HAENGT"};
         unsigned e=m->health.error;
         big=names[e<6?e:0];
-        if(e==1)snprintf(low,sizeof(low),"STICK NEU EINSTECKEN");
+        if(e==1&&!m->stick)big="KEIN STICK";
+        if(e==1)snprintf(low,sizeof(low),m->stick?"STICK NEU EINSTECKEN":"BITTE EINSTECKEN");
         else if(e==2)snprintf(low,sizeof(low),"LAN-KABEL PRUEFEN");
         else if(e==3){duration(buf,sizeof(buf),m->ccu_lost_s);snprintf(low,sizeof(low),"%s %s",m->ip,buf);}
         else snprintf(low,sizeof(low),"%s",m->ip);

@@ -33,7 +33,8 @@ bool quiet_now(unsigned from, unsigned to, unsigned now);
 typedef struct {
     unsigned active, candidate;     // Fehler 1 Stick, 2 Netz, 3 CCU; 0 = keiner
     uint32_t candidate_ms, played_ms;
-    bool     audible, radio_seen;
+    bool     armed;                 // Stick und CCU waren seit dem Start einmal da
+    bool     audible;
 } alarm_state_t;
 typedef struct {
     rf_led_status_t health;

@@ -15,7 +15,7 @@ void diagnostics_usb_daemon_progress(void);
 void diagnostics_runtime_progress(bool network_ready, bool radio_ready, bool ccu_started);
 void diagnostics_radio_reply(uint8_t status);
 void diagnostics_ota(bool active);
-// Snapshot for the status display: LED/health state and time since the last CCU contact.
+// Snapshot for display and alarm tones: health state (see rf_health_alert) and time since the last CCU contact.
 void diagnostics_health(rf_led_status_t *status, uint32_t *ccu_age_ms);
 char *diagnostics_json(void); // caller frees result; no credentials or radio payloads
 #endif

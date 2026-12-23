@@ -14,7 +14,7 @@ static int lit(const uint8_t *fb,int x0,int y0,int x1,int y1)
 int main(int argc,char **argv)
 {
     static uint8_t fb[N][OLED_FB_SIZE];
-    oled_model_t ok={.health={RF_LED_READY,0},.ms=500,.uptime_s=273600,.net_up=true,.eth=true,.radio=true,.ccu=true,
+    oled_model_t ok={.health={RF_LED_READY,0},.ms=500,.uptime_s=273600,.net_up=true,.eth=true,.radio=true,.stick=true,.ccu=true,
         .duty_raw=24,.carrier_raw=4,.ip="192.168.99.164",.host="rfnethm-B65E",.version="0.19.30",.ap_ssid="RFNetHM B65E"},m;
     int n=0;
     oled_render(&ok,fb[n++]);
@@ -30,7 +30,9 @@ int main(int argc,char **argv)
         m=ok;m.health=(rf_led_status_t){RF_LED_ERROR,e};m.ccu_lost_s=125;oled_render(&m,fb[n]);
         assert(at(fb[n],0,0)&&at(fb[n],127,8));n++;
     }
-    uint8_t b[OLED_FB_SIZE];m.ms=0;oled_render(&m,b);assert(!at(b,0,0)); // Balken blinkt
+    // Fehler 1 unterscheidet "steckt nicht" von "antwortet nicht".
+    uint8_t b[OLED_FB_SIZE];m=ok;m.health=(rf_led_status_t){RF_LED_ERROR,1};m.stick=false;oled_render(&m,b);assert(memcmp(b,fb[5],sizeof(b)));
+    m.ms=0;oled_render(&m,b);assert(!at(b,0,0)); // Balken blinkt
     m=ok;m.ap=true;m.net_up=m.eth=m.ccu=false;m.health=(rf_led_status_t){RF_LED_ERROR,2};oled_render(&m,fb[n++]);
     m=ok;m.health.state=RF_LED_BOOT;oled_render(&m,fb[n++]);
     m=ok;m.health.state=RF_LED_OTA;m.ota_percent=62;oled_render(&m,fb[n++]);

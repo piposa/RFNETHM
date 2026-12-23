@@ -26,6 +26,10 @@ rf_led_status_t rf_health_decide(const rf_health_input_t *s)
     if (s->radio_timeouts >= 3 && s->radio_timeout_age_ms <= 60000) return (rf_led_status_t){RF_LED_ERROR,4};
     return (rf_led_status_t){RF_LED_READY,0};
 }
+rf_led_status_t rf_health_alert(rf_led_status_t s, uint32_t state_ms)
+{
+    return s.state==RF_LED_USB && state_ms>=15000 ? (rf_led_status_t){RF_LED_ERROR,1} : s;
+}
 void rf_led_pixel(rf_led_status_t s, uint32_t ms, uint8_t rgb[3])
 {
     rgb[0]=rgb[1]=rgb[2]=0;

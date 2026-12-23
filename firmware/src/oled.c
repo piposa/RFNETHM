@@ -131,6 +131,7 @@ static void collect(oled_model_t *m)
     source_usb_stats_t  us; source_usb_get_stats(&us);
     source_uart_stats_t ut; source_uart_get_stats(&ut);
     bool stick    = us.stick_connected && us.boot_done;
+    m->stick      = us.stick_connected;
     m->radio_uart = !stick && ut.boot_done;
     m->radio      = stick || ut.boot_done;
     m->duty_raw   = us.duty_cycle_raw;

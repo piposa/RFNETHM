@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Host-Test für Tonfolgen, Alarmlogik und Nachtruhe.
 //   cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-//      -I firmware/src tests/test_tone.c firmware/src/tone.c -lm -o /tmp/t && /tmp/t
+//      -I firmware/src tests/test_tone.c firmware/src/tone.c firmware/src/runtime_policy.c -lm -o /tmp/t && /tmp/t
 #include "tone.h"
 #include <assert.h>
 #include <stdio.h>
@@ -44,7 +44,13 @@ int main(void)
     assert(quiet_now(720,840,800)&&!quiet_now(720,840,840)&&!quiet_now(600,600,600));
 
     tone_id_t t;
-    assert(!run(RF_LED_BOOT,0,5,&t)&&!run(RF_LED_USB,0,60,&t));        // Start ohne Stick: still
+    // Fehlender Stick: erst Wartezustand, nach 15 s Fehler 1 (Display und Ton).
+    const rf_led_status_t usb={RF_LED_USB,0},rdy={RF_LED_READY,0};
+    assert(rf_health_alert(usb,14999).state==RF_LED_USB&&rf_health_alert(rdy,99999).state==RF_LED_READY);
+    assert(rf_health_alert(usb,15000).state==RF_LED_ERROR&&rf_health_alert(usb,15000).error==1);
+    assert(!run(RF_LED_BOOT,0,5,&t)&&!run(RF_LED_USB,0,15,&t));
+    // Start: still, bis Stick und CCU einmal da waren, auch bei Fehlern.
+    assert(!run(RF_LED_ERROR,1,60,&t)&&!run(RF_LED_ERROR,2,90,&t)&&!run(RF_LED_CCU,0,5,&t)&&!run(RF_LED_ERROR,1,60,&t));
     assert(!run(RF_LED_CCU,0,60,&t)&&!run(RF_LED_READY,0,5,&t));       // erster Start: still
     assert(run(RF_LED_ERROR,3,600,&t)==1&&t==TONE_CCU);                // einmal melden
     assert(run(RF_LED_READY,0,5,&t)==1&&t==TONE_OK);
@@ -52,7 +58,7 @@ int main(void)
     repeat=300000;assert(run(RF_LED_ERROR,2,1000,&t)==4&&t==TONE_NET); // alle 5 min
     assert(!run(RF_LED_ERROR,3,20,&t));                                // Folgefehler während Neuverbindung
     assert(run(RF_LED_READY,0,5,&t)==1&&t==TONE_OK);repeat=0;
-    assert(!run(RF_LED_USB,0,9,&t)&&run(RF_LED_USB,0,60,&t)==1&&t==TONE_STICK); // Stick gezogen
+    assert(!run(RF_LED_USB,0,15,&t)&&run(RF_LED_ERROR,1,10,&t)==1&&t==TONE_STICK); // Stick gezogen
     assert(!run(RF_LED_ERROR,1,60,&t));                                // selber Fehler, kein zweiter Ton
     assert(run(RF_LED_READY,0,5,&t)==1);
     allowed=false;assert(!run(RF_LED_ERROR,3,600,&t));                 // Nachtruhe

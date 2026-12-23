@@ -18,6 +18,7 @@ typedef struct {
     int      ota_percent;
     bool     net_up, eth, wifi, ap;
     bool     radio;             // Funkmodul bereit
+    bool     stick;             // USB-Stick steckt
     bool     radio_uart;        // ... und zwar RPI-RF-MOD statt USB-Stick
     bool     ccu;
     int      duty_raw, carrier_raw;   // 0,5-%-Schritte, -1 = unbekannt

@@ -38,6 +38,7 @@ static struct {
     unsigned timeouts, wifi_disconnects, usb_failures, revision;
     int storage_error;
     rf_led_status_t led;
+    uint32_t led_ms;            // since when S.led.state holds
 } S;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t s_task;
@@ -130,7 +131,8 @@ static void diag_task(void *arg) {
             .boot_ms=ms-S.boot_ms,.phase_ms=ms-S.phase_ms,.offline_ms=ms-S.wifi_ms,.usb_stage_ms=ms-S.usb_ms,
             .hb_age_ms=ms-S.hb_ms,.supervisor_age_ms=progress_age,.radio_timeout_age_ms=ms-S.timeout_ms};
         if(stalled){h.supervisor_seen=true;h.supervisor_age_ms=3001;}
-        S.led=rf_health_decide(&h);
+        rf_led_state_t before=S.led.state;
+        S.led=rf_health_decide(&h);if(S.led.state!=before)S.led_ms=ms;
         if(stalled && S.disk.current.detail!=(int)stalled){S.disk.current.detail=stalled;S.revision++;}
         if(runtime_fault)S.revision++;
         if(ms-checkpoint_ms>=600000){checkpoint_ms=ms;S.revision++;}
@@ -187,7 +189,7 @@ void diagnostics_init(void) {
     if(xTaskCreatePinnedToCore(diag_task,"diag_led",4096,NULL,2,&s_task,core)!=pdPASS){s_task=NULL;ESP_LOGE(TAG,"diagnostic task allocation failed");}
 }
 void diagnostics_health(rf_led_status_t *status,uint32_t *ccu_age_ms) {
-    portENTER_CRITICAL(&s_mux);*status=S.led;*ccu_age_ms=now_ms()-S.hb_ms;portEXIT_CRITICAL(&s_mux);
+    portENTER_CRITICAL(&s_mux);*status=rf_health_alert(S.led,now_ms()-S.led_ms);*ccu_age_ms=now_ms()-S.hb_ms;portEXIT_CRITICAL(&s_mux);
 }
 static const char *reset_name(unsigned reason) {
     switch(reason){

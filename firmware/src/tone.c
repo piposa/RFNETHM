@@ -63,13 +63,15 @@ tone_id_t alarm_step(alarm_state_t *s,const alarm_input_t *in)
     static const tone_id_t TONE[]={TONE_NONE,TONE_STICK,TONE_NET,TONE_CCU};
     const rf_led_status_t h=in->health;
     if(h.state==RF_LED_BOOT||h.state==RF_LED_OTA)return TONE_NONE;
-    if(h.state==RF_LED_READY||h.state==RF_LED_CCU)s->radio_seen=true;
+
+    // Beim Start kommen Netz, Stick und CCU erst nach und nach: still bleiben,
+    // bis einmal alles verbunden war.
+    if(h.state==RF_LED_READY)s->armed=true;
+    if(!s->armed)return TONE_NONE;
 
     unsigned code=0;
     uint32_t hold=3000;
     if(h.state==RF_LED_ERROR&&h.error<=3)code=h.error;
-    // Ein abgezogener Stick ist für die LED kein Fehler, hier schon.
-    else if(h.state==RF_LED_USB&&s->radio_seen){code=1;hold=10000;}
     // Folgefehler abwarten: nach "Netz weg" braucht die CCU etwas zum Verbinden.
     if(s->active&&code!=s->active)hold=30000;
 

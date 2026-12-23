@@ -81,6 +81,8 @@ Stecker nur stromlos anschließen.
   Gerätename, Version und Laufzeit.
 - **Fehler** 1–5 (Stick, Netz, CCU, Funk-Timeouts, System) haben dieselben
   Nummern wie `blink_code` in `/api/diagnostics`; der Balken oben blinkt.
+  Fehlt der Stick länger als 15 s, ist das hier Fehler 1 (`KEIN STICK`),
+  während `/api/diagnostics` weiter `usb_wait` meldet.
 - Eigene Anzeigen für Start, Captive-AP und Firmware-Update.
 - Der Inhalt wandert alle 3 Minuten um einen Pixel gegen Einbrennen.
 
@@ -110,8 +112,8 @@ nicht erkennen.
 
 **Alarmtöne:** Stick weg oder defekt, Netz weg, CCU weg, und ein Ton, wenn alles
 wieder läuft. Ein Fehler wird erst gemeldet, wenn er ansteht (Netz nach 60 s,
-CCU nach gut 10 s, abgezogener Stick nach 10 s). Beim Start ohne Stick oder CCU
-bleibt das Gerät still.
+CCU nach gut 10 s, fehlender Stick nach knapp 20 s). Nach einem
+Start bleibt das Gerät still, bis Stick und CCU einmal verbunden waren.
 
 **Gong** für CCU-Programme (Aktion „Skript“):
 

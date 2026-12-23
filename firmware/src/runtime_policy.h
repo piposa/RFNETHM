@@ -22,6 +22,9 @@ typedef struct {
 } rf_health_input_t;
 typedef struct { rf_led_state_t state; unsigned error; } rf_led_status_t;
 rf_led_status_t rf_health_decide(const rf_health_input_t *s);
+// For display and alarm tones: a radio interface still missing after 15 s is
+// error 1.  The board LED keeps its own "waiting for radio" colour.
+rf_led_status_t rf_health_alert(rf_led_status_t status, uint32_t state_ms);
 void rf_led_pixel(rf_led_status_t status, uint32_t ms, uint8_t rgb[3]);
 const char *rf_led_name(rf_led_state_t state);
 #endif
