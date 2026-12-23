@@ -43,6 +43,9 @@
 #include "hm_led.h"
 #include "log_buffer.h"
 #include "diagnostics.h"
+#ifdef RFNETHM_OLED_SDA_GPIO
+#include "oled.h"
+#endif
 #include "webui.h"
 #include "mdns_glue.h"
 
@@ -195,6 +198,10 @@ void app_main(void)
     printf("  RFNetHM   v%s\n", FW_VERSION_STRING);
     printf("  built     %s\n", FW_BUILD_DATE);
     printf("=================================================\n");
+
+#ifdef RFNETHM_OLED_SDA_GPIO
+    oled_init();   // optionales Statusdisplay; ohne Display passiert nichts
+#endif
 
     bridge_init();
 

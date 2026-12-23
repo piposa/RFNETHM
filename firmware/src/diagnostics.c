@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "diagnostics.h"
+#ifdef RFNETHM_OLED_SDA_GPIO
+#include "oled.h"
+#endif
 #include "diag_journal.h"
 #include "runtime_policy.h"
 #include "runtime_monitor.h"
@@ -183,6 +186,9 @@ void diagnostics_init(void) {
 #endif
     if(xTaskCreatePinnedToCore(diag_task,"diag_led",4096,NULL,2,&s_task,core)!=pdPASS){s_task=NULL;ESP_LOGE(TAG,"diagnostic task allocation failed");}
 }
+void diagnostics_health(rf_led_status_t *status,uint32_t *ccu_age_ms) {
+    portENTER_CRITICAL(&s_mux);*status=S.led;*ccu_age_ms=now_ms()-S.hb_ms;portEXIT_CRITICAL(&s_mux);
+}
 static const char *reset_name(unsigned reason) {
     switch(reason){
     case ESP_RST_POWERON:return "POWERON";case ESP_RST_SW:return "SW";
@@ -212,6 +218,9 @@ char *diagnostics_json(void) {
     cJSON_AddNumberToObject(o,"storage_error",storage);cJSON_AddNumberToObject(o,"wifi_disconnects",wifi_drops);cJSON_AddNumberToObject(o,"usb_failures",usb_fail);
     cJSON_AddItemToObject(o,"current",record_json(d.current));cJSON *a=cJSON_AddArrayToObject(o,"previous_boots");
     for(unsigned i=0;i<HISTORY;i++)if(d.history[i].boot)cJSON_AddItemToArray(a,record_json(d.history[i]));
+#ifdef RFNETHM_OLED_SDA_GPIO
+    cJSON_AddStringToObject(o,"display",oled_status());
+#endif
     cJSON_AddItemToObject(o,"runtime",runtime_monitor_json());
     char *out=cJSON_PrintUnformatted(o);cJSON_Delete(o);return out;
 }

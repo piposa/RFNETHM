@@ -39,6 +39,7 @@ Die Werte stehen in `firmware/src/CMakeLists.txt` im Block
 | Funktion | GPIO | Hinweis |
 | --- | --- | --- |
 | WLAN-Reserve-Jumper | 46 | interner Pull-up; Jumper nach GND = WLAN an (zur Laufzeit) |
+| Statusdisplay SDA / SCL | 7 / 8 | I2C-Bus des Boards; optional, siehe [Statusdisplay](#statusdisplay-optional) |
 | RPI-RF-MOD UART TX (P4 → Modul) | 20 | vorläufig |
 | RPI-RF-MOD UART RX (Modul → P4) | 21 | vorläufig, interner Pull-up |
 | RPI-RF-MOD Reset (aktiv HIGH) | 22 | vorläufig |
@@ -52,6 +53,40 @@ belegt.
 Offener Punkt: Ohne angeschlossenes Modul meldet die UART-Quelle trotz
 Pull-up auf GPIO21 `uart present=true`. Das wird mit den endgültigen Pins
 geprüft. Weil USB Vorrang hat, stört es den Betrieb nicht.
+
+## Statusdisplay (optional)
+
+OLED 0,91 Zoll, 128x32, SSD1306, I2C. Ohne Display startet und läuft die
+Firmware unverändert; sie sucht es alle 10 s an Adresse 0x3C und 0x3D.
+Mit und ohne Display am NANO getestet (Adresse 0x3C).
+
+| Display | P4-NANO, Leiste an der Lautsprecher-Seite |
+| --- | --- |
+| VCC | Pin 1 (3V3, nicht 5 V: die Pull-ups des Moduls hängen an VCC) |
+| SDA | Pin 3 (GPIO7) |
+| SCL | Pin 5 (GPIO8) |
+| GND | Pin 6 |
+
+Das PoE-Modul sitzt über der anderen Leiste, beides passt zusammen. Den
+Stecker nur stromlos anschließen.
+
+- **Oben:** `ETH`, `WIFI`/`AP`, `STICK` (oder `RFMOD`), `CCU`. Gefülltes Feld =
+  verbunden, nur Schrift = fehlt. Der blinkende Punkt zeigt, dass die Firmware
+  läuft.
+- **Mitte:** IP-Adresse (die der CCU, sonst die des aktiven Netzwegs) oder die
+  wichtigste Meldung.
+- **Unten:** Duty Cycle und Carrier Sense. Alle 10 s erscheinen für 3 s
+  Gerätename, Version und Laufzeit.
+- **Fehler** 1–5 (Stick, Netz, CCU, Funk-Timeouts, System) haben dieselben
+  Nummern wie `blink_code` in `/api/diagnostics`; der Balken oben blinkt.
+- Eigene Anzeigen für Start, Captive-AP und Firmware-Update.
+- Im Normalbetrieb gedimmt, bei Fehlern voll hell. Der Inhalt wandert alle
+  3 Minuten um einen Pixel gegen Einbrennen.
+
+`/api/diagnostics` meldet unter `display` die gefundene Adresse oder `none`.
+Steht das Bild auf dem Kopf, mit `-DRFNETHM_OLED_ROTATE180` bauen. Layout:
+`firmware/src/oled_view.c` (Host-Test `tests/test_oled_view.c`), Treiber:
+`firmware/src/oled.c`.
 
 ## WLAN-Reserve
 

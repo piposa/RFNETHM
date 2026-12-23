@@ -13,6 +13,9 @@
 #include "hm_led.h"
 #include "log_buffer.h"
 #include "ota_check.h"
+#ifdef RFNETHM_OLED_SDA_GPIO
+#include "oled.h"
+#endif
 #ifdef RFNETHM_WIFI_JUMPER_GPIO
 #include "net_wifi_backup.h"   // P4-NANO: WLAN-Reserve
 #include "lwip/inet.h"
@@ -1011,6 +1014,9 @@ static esp_err_t h_ota_impl(httpd_req_t *req)
     ESP_LOGW(TAG, "OTA: writing to '%s' (size %u, content_len %d)",
              upd->label, (unsigned)upd->size, req->content_len);
 
+#ifdef RFNETHM_OLED_SDA_GPIO
+    oled_ota_progress(0);
+#endif
     esp_ota_handle_t h = 0;
     esp_err_t err = esp_ota_begin(upd, OTA_SIZE_UNKNOWN, &h);
     if (err != ESP_OK) {
@@ -1087,6 +1093,9 @@ static esp_err_t h_ota_impl(httpd_req_t *req)
         }
         remaining -= r;
         written   += r;
+#ifdef RFNETHM_OLED_SDA_GPIO
+        oled_ota_progress((int)((int64_t)written * 100 / req->content_len));
+#endif
     }
     if (!hdr_validated) {
         // Upload zu klein, esp_app_desc nie gelesen — defensiv.
