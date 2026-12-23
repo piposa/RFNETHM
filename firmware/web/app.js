@@ -620,13 +620,129 @@ $("ota-form").addEventListener("submit", async (ev) => {
 
 // ============ Tabs ============
 const tabBtns = document.querySelectorAll(".tab");
-const tabPanes = { stats: $("tab-stats"), console: $("tab-console") };
+const tabPanes = { stats: $("tab-stats"), console: $("tab-console"), settings: $("tab-settings") };
 function activateTab(name) {
   tabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   Object.entries(tabPanes).forEach(([k, el]) => el.classList.toggle("active", k === name));
   if (name === "console") logTickSoon();
+  if (name === "settings") loadSettings();
 }
 tabBtns.forEach(b => b.addEventListener("click", () => activateTab(b.dataset.tab)));
+
+// ============ Settings (/api/display, /api/speaker — nur P4-NANO) ============
+// Bindet alle [data-key]-Felder einer Karte an eine Settings-Adresse.  Pro
+// Karte läuft eine Anfrage zur Zeit; Neueres sammelt sich in next.
+// data-needs="x": Feld nur bedienbar, wenn der Schalter x an ist.
+const toTime = m => String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+function settingsCard(card, url, msg, onShow) {
+  const inputs = card.querySelectorAll("[data-key]");
+  let busy = false, next = null, editing = false;
+  const read = el => el.type === "checkbox" ? el.checked
+    : el.type === "time" ? (+el.value.slice(0, 2)) * 60 + (+el.value.slice(3, 5)) : +el.value;
+  function show(d) {
+    $("tab-btn-settings").hidden = false;
+    card.hidden = false;
+    inputs.forEach(el => {
+      const v = d[el.dataset.key];
+      if (el.type === "checkbox") el.checked = v;
+      else if (el.type === "time") el.value = toTime(v);
+      else el.value = v;
+      if (el.type === "range") el.nextElementSibling.textContent = v + " %";
+      el.disabled = !!el.dataset.needs && !d[el.dataset.needs];
+    });
+    onShow(d);
+  }
+  async function load() {
+    if (busy || editing) return;
+    busy = true;
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      // S3/DEV-KIT kennen die Adresse nicht → Reiter bleibt verborgen.
+      if (r.ok && (r.headers.get("Content-Type") || "").includes("json")) {
+        const d = await r.json();
+        if (!next && !editing) show(d);
+      }
+    } catch (e) { /* Board gerade nicht erreichbar, nächster Versuch folgt */ }
+    finally { busy = false; if (next) send({}); }
+  }
+  async function send(change) {
+    // Ein gesammelter Speicherwunsch darf nicht verloren gehen.
+    const save = change.save !== false || !!(next && next.save !== false);
+    if (Object.keys(change).length) next = Object.assign(next || {}, change, { save });
+    if (busy || !next) return;
+    busy = true;
+    let last = null, failed = false;
+    while (next) {
+      const body = next;
+      next = null;
+      try {
+        const r = await fetch(url, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+        });
+        if (!r.ok) throw new Error("HTTP " + r.status + " " + (await r.text()).slice(0, 120));
+        last = await r.json();
+        failed = false;
+        msg.textContent = body.save ? "Gespeichert" : "";
+        msg.className = "config-msg";
+      } catch (e) {
+        failed = true;
+        msg.textContent = "Nicht gespeichert: " + e.message;
+        msg.className = "config-msg error";
+      }
+    }
+    busy = false;
+    if (failed) load();                       // wieder den echten Zustand zeigen
+    else if (last && !editing) show(last);
+  }
+  inputs.forEach(el => {
+    if (el.type === "range") el.addEventListener("input", () => {
+      editing = true;
+      el.nextElementSibling.textContent = el.value + " %";
+      send({ [el.dataset.key]: +el.value, save: false });
+    });
+    // Uhrzeit erst beim Verlassen speichern: beim Tippen entstehen Zwischenwerte.
+    if (el.type === "time") {
+      el.addEventListener("focus", () => { editing = true; });
+      el.addEventListener("blur", () => { editing = false; if (el.value) send({ [el.dataset.key]: read(el) }); else load(); });
+      return;
+    }
+    el.addEventListener("change", () => { editing = false; send({ [el.dataset.key]: read(el) }); });
+  });
+  return load;
+}
+function hwPill(pill, found, okText, offText) {
+  pill.className = "rf-state-pill " + (found ? "ready" : "idle");
+  pill.textContent = found ? okText : offText;
+}
+const loadDisplay = settingsCard($("card-display"), "/api/display", $("disp-msg"), d => {
+  hwPill($("disp-state"), d.status.startsWith("ssd1306"), "gefunden (" + d.status.split("@")[1] + ")",
+         d.enabled ? "kein Display gefunden" : "abgeschaltet");
+});
+const loadSpeaker = settingsCard($("card-speaker"), "/api/speaker", $("spk-msg"), d => {
+  hwPill($("spk-state"), d.status !== "none", "bereit", "kein Audio-Chip gefunden");
+  $("spk-time").textContent = !d.quiet ? "In dieser Zeit bleibt das Gerät still. Die Uhrzeit kommt aus dem Internet (pool.ntp.org)."
+    : !d.time ? "Uhrzeit noch nicht bekannt, bis dahin gilt die Nachtruhe nicht."
+    : "Uhrzeit am Gerät: " + d.time + (d.quiet_active ? ", Nachtruhe aktiv." : ", Nachtruhe gerade nicht aktiv.");
+});
+$("spk-example").textContent =
+  'system.Exec("wget -q -O /dev/null \'http://' + location.host + '/api/gong?sound=dingdong\'");';
+$("spk-test").addEventListener("click", async () => {
+  const msg = $("spk-msg"), btn = $("spk-test");
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/speaker/test?sound=" + $("spk-sound").value, { method: "POST" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const res = (await r.json()).result;
+    msg.textContent = res === "played" ? "Ton wird gespielt" : res === "busy" ? "Es warten schon mehrere Töne" : "Kein Audio-Chip gefunden";
+    msg.className = "config-msg" + (res === "played" ? "" : " error");
+  } catch (e) {
+    msg.textContent = "Test fehlgeschlagen: " + e.message;
+    msg.className = "config-msg error";
+  } finally { btn.disabled = false; }
+});
+function loadSettings() { loadDisplay(); loadSpeaker(); }
+setTimeout(loadSettings, 500);
+setInterval(() => { if ($("tab-btn-settings").classList.contains("active")) loadSettings(); }, 5000);
 
 // ============ Debug-Console (Polling /api/log?since=N) ============
 let logSeq = 0;

@@ -45,6 +45,7 @@
 #include "diagnostics.h"
 #ifdef RFNETHM_OLED_SDA_GPIO
 #include "oled.h"
+#include "speaker.h"
 #endif
 #include "webui.h"
 #include "mdns_glue.h"
@@ -201,6 +202,7 @@ void app_main(void)
 
 #ifdef RFNETHM_OLED_SDA_GPIO
     oled_init();   // optionales Statusdisplay; ohne Display passiert nichts
+    speaker_init();
 #endif
 
     bridge_init();

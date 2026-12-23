@@ -184,7 +184,20 @@ void oled_render(const oled_model_t *m,uint8_t fb[OLED_FB_SIZE])
     centered(fb,sh,25,low,false);
 }
 
-uint8_t oled_contrast(const oled_model_t *m)
+uint8_t oled_level(const oled_settings_t *s,const rf_led_status_t *health)
 {
-    return m->health.state==RF_LED_ERROR?0xFF:m->health.state==RF_LED_READY?0x40:0x9F;
+    if(!s->enabled||!s->on)return 0;
+    if(s->screensaver&&health->state!=RF_LED_ERROR)return 0;
+    return health->state==RF_LED_READY?s->bright_standby:s->bright_on;
+}
+
+void oled_dim_commands(uint8_t percent,uint8_t cmd[OLED_DIM_LEN])
+{
+    unsigned p=percent<1?1:percent>100?100:percent;
+    // Kontrast allein dimmt einen SSD1306 nur mäßig; kürzere Precharge und
+    // kleinere VCOMH-Spannung machen ihn deutlich dunkler.  Der Kontrast läuft
+    // quadratisch, das wirkt fürs Auge gleichmäßig.
+    cmd[0]=0x81;cmd[1]=(uint8_t)(p*p*255/10000);
+    cmd[2]=0xD9;cmd[3]=(uint8_t)((1+p*14/100)<<4|1);
+    cmd[4]=0xDB;cmd[5]=p<34?0x00:p<67?0x20:0x40;
 }

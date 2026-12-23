@@ -40,6 +40,8 @@ Die Werte stehen in `firmware/src/CMakeLists.txt` im Block
 | --- | --- | --- |
 | WLAN-Reserve-Jumper | 46 | interner Pull-up; Jumper nach GND = WLAN an (zur Laufzeit) |
 | Statusdisplay SDA / SCL | 7 / 8 | I2C-Bus des Boards; optional, siehe [Statusdisplay](#statusdisplay-optional) |
+| Lautsprecher (ES8311) MCLK / BCLK / WS / DOUT | 13 / 12 / 10 / 9 | auf dem Board verdrahtet, siehe [Lautsprecher](#lautsprecher) |
+| Verstärker ein | 53 | auf dem Board verdrahtet, HIGH nur solange ein Ton spielt |
 | RPI-RF-MOD UART TX (P4 → Modul) | 20 | vorläufig |
 | RPI-RF-MOD UART RX (Modul → P4) | 21 | vorläufig, interner Pull-up |
 | RPI-RF-MOD Reset (aktiv HIGH) | 22 | vorläufig |
@@ -80,13 +82,70 @@ Stecker nur stromlos anschließen.
 - **Fehler** 1–5 (Stick, Netz, CCU, Funk-Timeouts, System) haben dieselben
   Nummern wie `blink_code` in `/api/diagnostics`; der Balken oben blinkt.
 - Eigene Anzeigen für Start, Captive-AP und Firmware-Update.
-- Im Normalbetrieb gedimmt, bei Fehlern voll hell. Der Inhalt wandert alle
-  3 Minuten um einen Pixel gegen Einbrennen.
+- Der Inhalt wandert alle 3 Minuten um einen Pixel gegen Einbrennen.
 
-`/api/diagnostics` meldet unter `display` die gefundene Adresse oder `none`.
-Steht das Bild auf dem Kopf, mit `-DRFNETHM_OLED_ROTATE180` bauen. Layout:
+Einstellungen in der WebUI unter **Settings** (gelten sofort, im NVS
+gespeichert) oder per `GET`/`POST /api/display`; beim `POST` genügen die
+geänderten Felder, `"save":false` übernimmt ohne zu speichern:
+
+| Feld | Vorgabe | Bedeutung |
+| --- | --- | --- |
+| `enabled` | `true` | Display verwenden; `false` = nicht ansprechen, nicht suchen |
+| `on` | `true` | Anzeige; `false` = immer dunkel, auch bei Fehlern |
+| `screensaver` | `false` | dunkel, nur bei Fehlern 1–5 an |
+| `rotate` | `false` | um 180° gedreht |
+| `bright_standby` | 10 | Helligkeit 1–100 % im Normalbetrieb |
+| `bright_on` | 60 | Helligkeit 1–100 % bei Start, Warten, Update und Fehlern |
+
+`/api/diagnostics` meldet unter `display` die gefundene Adresse, `none`
+oder `disabled`. Layout:
 `firmware/src/oled_view.c` (Host-Test `tests/test_oled_view.c`), Treiber:
 `firmware/src/oled.c`.
+
+## Lautsprecher
+
+Alarmtöne und Gong über den Audio-Chip ES8311 des Boards (I2C 0x18, gleicher
+Bus wie das Display). Ob ein Lautsprecher angesteckt ist, kann die Firmware
+nicht erkennen.
+
+**Alarmtöne:** Stick weg oder defekt, Netz weg, CCU weg, und ein Ton, wenn alles
+wieder läuft. Ein Fehler wird erst gemeldet, wenn er ansteht (Netz nach 60 s,
+CCU nach gut 10 s, abgezogener Stick nach 10 s). Beim Start ohne Stick oder CCU
+bleibt das Gerät still.
+
+**Gong** für CCU-Programme (Aktion „Skript“):
+
+```
+system.Exec("wget -q -O /dev/null 'http://<IP>/api/gong?sound=dingdong'");
+```
+
+| Parameter | Werte |
+| --- | --- |
+| `sound` | `dingdong` (Vorgabe), `gong`, `hinweis`, `alarm` |
+| `repeat` | 1–10 |
+| `night` | `1` = auch in der Nachtruhe |
+
+Die Antwort nennt das Ergebnis: `played`, `disabled`, `quiet`, `busy` (vier Töne
+warten schon) oder `no_codec`. Ist ein Zugriffs-Token gesetzt, muss der Aufruf
+den Header `X-Auth-Token` mitschicken.
+
+Einstellungen in der WebUI unter **Settings** oder per `GET`/`POST /api/speaker`:
+
+| Feld | Vorgabe | Bedeutung |
+| --- | --- | --- |
+| `tones`, `gong` | `true` | Alarmtöne bzw. Gong an |
+| `tones_volume`, `gong_volume` | 40, 50 | Lautstärke 1–100 %, getrennt |
+| `repeat_min` | 0 | Alarm alle n Minuten wiederholen (0–240, 0 = nie) |
+| `quiet` | `false` | Nachtruhe |
+| `quiet_from`, `quiet_to` | 1320, 420 | Zeitraum in Minuten seit Mitternacht (22:00–7:00) |
+
+Die Nachtruhe braucht die Uhrzeit von `pool.ntp.org` (Zeitzone fest
+Mitteleuropa); gefragt wird nur, wenn sie eingeschaltet ist. Ohne Uhrzeit gilt
+sie nicht. `POST /api/speaker/test?sound=ccu` spielt jeden Ton (auch `stick`,
+`netz`, `ok`), ohne Rücksicht auf Schalter und Nachtruhe.
+
+Töne und Alarmlogik: `firmware/src/tone.c` (Host-Test `tests/test_tone.c`),
+Treiber: `firmware/src/speaker.c`.
 
 ## WLAN-Reserve
 

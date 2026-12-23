@@ -421,6 +421,7 @@ eine Reserve und ab Werk aus.
 | --- | --- | --- |
 | WLAN-Reserve-Jumper | 46 | interner Pull-up; nach GND = WLAN an |
 | Statusdisplay SDA / SCL (optional) | 7 / 8 | SSD1306 128x32, siehe [NANO-Doku](docs/esp32p4_nano.md#statusdisplay-optional) |
+| Lautsprecher (ES8311, Verstärker) | 9, 10, 12, 13, 53 | Alarmtöne und Gong, siehe [NANO-Doku](docs/esp32p4_nano.md#lautsprecher) |
 | RPI-RF-MOD UART TX / RX | 20 / 21 | vorläufig, nicht verdrahtet |
 | RPI-RF-MOD Reset (aktiv HIGH) | 22 | vorläufig |
 | RPI-RF-MOD LED rot / grün / blau | 23 / 5 / 4 | vorläufig |

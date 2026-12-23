@@ -29,7 +29,6 @@ int main(int argc,char **argv)
     for(unsigned e=1;e<=5;e++){
         m=ok;m.health=(rf_led_status_t){RF_LED_ERROR,e};m.ccu_lost_s=125;oled_render(&m,fb[n]);
         assert(at(fb[n],0,0)&&at(fb[n],127,8));n++;
-        assert(oled_contrast(&m)==255);
     }
     uint8_t b[OLED_FB_SIZE];m.ms=0;oled_render(&m,b);assert(!at(b,0,0)); // Balken blinkt
     m=ok;m.ap=true;m.net_up=m.eth=m.ccu=false;m.health=(rf_led_status_t){RF_LED_ERROR,2};oled_render(&m,fb[n++]);
@@ -44,7 +43,19 @@ int main(int argc,char **argv)
     m.ms=364500;oled_render(&m,fb[n++]);
     assert(m.ms%13000<10000 && lit(fb[n-1],127,0,128,32)==0);
     m=ok;m.duty_raw=m.carrier_raw=-1;m.radio_uart=true;oled_render(&m,fb[n++]);
-    assert(oled_contrast(&ok)<128);
+    // Einstellungen: Standby/An getrennt, Bildschirmschoner nur bei Fehlern an.
+    oled_settings_t c=OLED_SETTINGS_DEFAULT;c.bright_on=70;c.bright_standby=5;
+    const rf_led_status_t ready={RF_LED_READY,0},wait={RF_LED_CCU,0},err={RF_LED_ERROR,3};
+    assert(oled_level(&c,&ready)==5&&oled_level(&c,&wait)==70&&oled_level(&c,&err)==70);
+    c.screensaver=true;assert(!oled_level(&c,&ready)&&!oled_level(&c,&wait)&&oled_level(&c,&err)==70);
+    c.on=false;assert(!oled_level(&c,&err));
+    c.on=true;c.enabled=false;assert(!oled_level(&c,&err));
+    uint8_t d[OLED_DIM_LEN],prev[OLED_DIM_LEN]={0};
+    for(int p=1;p<=100;p++){                                   // nie heller bei kleinerem Wert
+        oled_dim_commands((uint8_t)p,d);
+        assert(d[1]>=prev[1]&&d[3]>=prev[3]&&d[5]>=prev[5]&&d[3]>>4);memcpy(prev,d,sizeof(d));
+    }
+    assert(d[1]==255&&d[3]==0xF1&&d[5]==0x40);
     // Überlange und leere Texte dürfen nicht über den Puffer schreiben (ASan).
     m=ok;m.ms=10500;memset(m.host,'W',32);oled_render(&m,b);m.host[0]=0;oled_render(&m,b);
     if(argc>1){

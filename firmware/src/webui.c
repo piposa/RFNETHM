@@ -15,6 +15,7 @@
 #include "ota_check.h"
 #ifdef RFNETHM_OLED_SDA_GPIO
 #include "oled.h"
+#include "speaker.h"
 #endif
 #ifdef RFNETHM_WIFI_JUMPER_GPIO
 #include "net_wifi_backup.h"   // P4-NANO: WLAN-Reserve
@@ -1142,6 +1143,89 @@ static esp_err_t h_diagnostics(httpd_req_t *req)
     esp_err_t result=httpd_resp_sendstr(req,json);free(json);return result;
 }
 
+#ifdef RFNETHM_OLED_SDA_GPIO
+// Gemeinsamer Ablauf der Settings-Adressen: POST ändert nur die im JSON
+// enthaltenen Felder, beide Methoden antworten mit dem aktuellen Stand.
+static esp_err_t settings_request(httpd_req_t *req, esp_err_t (*apply)(const char *), char *(*read)(void))
+{
+    if (req->method == HTTP_POST) {
+        if (require_auth_or_401(req) != ESP_OK) return ESP_FAIL;
+        char body[256] = {0};
+        if (req->content_len == 0 || req->content_len >= sizeof(body)) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid body length");
+            return ESP_FAIL;
+        }
+        size_t total = 0;
+        while (total < req->content_len) {
+            int n = httpd_req_recv(req, body + total, req->content_len - total);
+            if (n <= 0) return ESP_FAIL;
+            total += (size_t)n;
+        }
+        esp_err_t err = apply(body);
+        if (err != ESP_OK) {
+            httpd_resp_send_err(req, err == ESP_ERR_INVALID_ARG ? HTTPD_400_BAD_REQUEST
+                                                                : HTTPD_500_INTERNAL_SERVER_ERROR,
+                                err == ESP_ERR_INVALID_ARG ? "invalid settings" : "nvs write failed");
+            return ESP_FAIL;
+        }
+    }
+    char *json = read();
+    if (!json) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "allocation failed");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t result = httpd_resp_sendstr(req, json);
+    free(json);
+    return result;
+}
+
+// GET/POST /api/display   {"on":true,"bright_standby":10,...}
+static esp_err_t h_display(httpd_req_t *req)
+{
+    return settings_request(req, oled_settings_apply, oled_settings_json);
+}
+// GET/POST /api/speaker   {"tones":true,"gong_volume":50,...}
+static esp_err_t h_speaker(httpd_req_t *req)
+{
+    return settings_request(req, speaker_settings_apply, speaker_settings_json);
+}
+
+// GET|POST /api/gong?sound=dingdong[&repeat=1..10][&night=1]
+//   Gong für CCU-Programme; GET, damit dort ein einfaches wget genügt.
+// POST /api/speaker/test?sound=ccu
+//   Spielt jeden Ton, ohne Rücksicht auf Schalter und Nachtruhe.
+static esp_err_t h_gong(httpd_req_t *req)
+{
+    if (require_auth_or_401(req) != ESP_OK) return ESP_FAIL;
+    const bool test = strncmp(req->uri, "/api/speaker/test", 17) == 0;
+    char qs[96] = "", v[16];
+    tone_id_t id = TONE_DINGDONG;
+    long repeat = 1;
+    bool night = false, ok = true;
+    if (httpd_req_get_url_query_len(req) > 0) {
+        ok = httpd_req_get_url_query_str(req, qs, sizeof(qs)) == ESP_OK;
+        esp_err_t e = httpd_query_key_value(qs, "sound", v, sizeof(v));
+        if (e != ESP_ERR_NOT_FOUND) id = e == ESP_OK ? tone_find(v) : TONE_NONE;
+        e = httpd_query_key_value(qs, "repeat", v, sizeof(v));
+        if (e != ESP_ERR_NOT_FOUND) repeat = e == ESP_OK ? strtol(v, NULL, 10) : 0;
+        if (httpd_query_key_value(qs, "night", v, sizeof(v)) == ESP_OK) night = v[0] == '1';
+    }
+    if (!ok || id == TONE_NONE || (!test && !tone_is_gong(id)) || repeat < 1 || repeat > 10) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                            "sound: dingdong, gong, hinweis, alarm; repeat: 1-10; night: 0/1");
+        return ESP_FAIL;
+    }
+    speaker_result_t r = test ? speaker_test(id) : speaker_gong(id, (unsigned)repeat, night);
+    char out[48];
+    snprintf(out, sizeof(out), "{\"result\":\"%s\"}", speaker_result_name(r));
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, out);
+}
+#endif
+
 // ───── /api/tasks — Stack-HWM-Übersicht für Dauerlauf-Diagnose ──────────
 //
 // Liefert ein JSON-Array mit allen FreeRTOS-Tasks und ihren Stack-HWM.
@@ -1303,7 +1387,7 @@ esp_err_t webui_init(uint16_t port)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port    = port ? port : 80;
     cfg.lru_purge_enable = true;
-    cfg.max_uri_handlers = 36;          // 5 static + 19 api + 5 captive + headroom
+    cfg.max_uri_handlers = 44;          // 5 static + 19 api + 5 captive + headroom
     // Default 7 ist zu viel für LWIP_MAX_SOCKETS=16 wenn 3 Listener-Sinks
     // ihrerseits 4 Clients halten dürfen. 4 reicht für realistische
     // Web-UI-Last (1-3 Browser-Tabs) und lässt Reserve für die Sinks.
@@ -1315,7 +1399,11 @@ esp_err_t webui_init(uint16_t port)
     // IDF-Default-Stack 4096 reicht für h_ota nicht: 1024 B Recv-Buffer auf
     // dem Stack + esp_ota_write (flash-erase + verify) + lwIP-Pfad.
     // 2026-05-07 verifiziert: 4096 → PANIC mid-OTA, 8192 stabil.
+#ifdef RFNETHM_BOARD_P4NANO
+    cfg.stack_size     = 10240;         // RISC-V braucht mehr; mit 8192 blieben nur ~420 B frei
+#else
     cfg.stack_size     = 8192;
+#endif
 
     if (httpd_start(&s_http, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "httpd_start failed");
@@ -1343,6 +1431,15 @@ esp_err_t webui_init(uint16_t port)
     u = (httpd_uri_t){ .uri = "/api/reboot",               .method = HTTP_POST, .handler = h_reboot     }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/ota",                  .method = HTTP_POST, .handler = h_ota        }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/tasks",                .method = HTTP_GET,    .handler = h_tasks            }; httpd_register_uri_handler(s_http, &u);
+#ifdef RFNETHM_OLED_SDA_GPIO
+    u = (httpd_uri_t){ .uri = "/api/display",              .method = HTTP_GET,  .handler = h_display    }; httpd_register_uri_handler(s_http, &u);
+    u = (httpd_uri_t){ .uri = "/api/display",              .method = HTTP_POST, .handler = h_display    }; httpd_register_uri_handler(s_http, &u);
+    u = (httpd_uri_t){ .uri = "/api/speaker",              .method = HTTP_GET,  .handler = h_speaker    }; httpd_register_uri_handler(s_http, &u);
+    u = (httpd_uri_t){ .uri = "/api/speaker",              .method = HTTP_POST, .handler = h_speaker    }; httpd_register_uri_handler(s_http, &u);
+    u = (httpd_uri_t){ .uri = "/api/speaker/test",         .method = HTTP_POST, .handler = h_gong       }; httpd_register_uri_handler(s_http, &u);
+    u = (httpd_uri_t){ .uri = "/api/gong",                 .method = HTTP_GET,  .handler = h_gong       }; httpd_register_uri_handler(s_http, &u);
+    u = (httpd_uri_t){ .uri = "/api/gong",                 .method = HTTP_POST, .handler = h_gong       }; httpd_register_uri_handler(s_http, &u);
+#endif
     u = (httpd_uri_t){ .uri = "/api/diagnostics", .method = HTTP_GET, .handler = h_diagnostics }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/usb/control-lines", .method = HTTP_POST, .handler = h_usb_control_lines }; httpd_register_uri_handler(s_http, &u);
     u = (httpd_uri_t){ .uri = "/api/usb/init-diagnostics", .method = HTTP_GET, .handler = h_usb_init_diagnostics }; httpd_register_uri_handler(s_http, &u);

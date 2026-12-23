@@ -25,6 +25,21 @@ typedef struct {
 } oled_model_t;
 
 void    oled_render(const oled_model_t *m, uint8_t fb[OLED_FB_SIZE]);
-// Kontrast (0–255): gedimmt im Normalbetrieb, voll bei Fehlern.
-uint8_t oled_contrast(const oled_model_t *m);
+
+// Vom Benutzer einstellbar (WebUI → Settings, /api/display), im NVS.
+typedef struct {
+    bool    enabled;            // Display überhaupt ansprechen
+    bool    on;                 // Anzeige ein; aus = immer dunkel
+    bool    screensaver;        // dunkel, nur bei Fehlern an
+    bool    rotate;             // um 180 Grad gedreht
+    uint8_t bright_on;          // 1–100 %: Meldungen und Fehler
+    uint8_t bright_standby;     // 1–100 %: Normalbetrieb
+} oled_settings_t;
+#define OLED_SETTINGS_DEFAULT { true, true, false, false, 60, 10 }
+
+// Helligkeit in Prozent für den aktuellen Zustand, 0 = Display aus.
+uint8_t oled_level(const oled_settings_t *s, const rf_led_status_t *health);
+// SSD1306-Kommandos für 1–100 %: Kontrast, Precharge und VCOMH.
+#define OLED_DIM_LEN 6
+void    oled_dim_commands(uint8_t percent, uint8_t cmd[OLED_DIM_LEN]);
 #endif
